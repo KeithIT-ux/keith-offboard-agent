@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+*.pfx
+*.cer
+*.crt
+*.key
+*Cert*.xml
+*Cert*.XML
+
+# Server runtime logs, queues, locks & caches
+*.log
+*.lock
+Logs/
+Backups/
+job-*.json
+onboard-job-*.json
+OffboardQueue_*.json
+submissions.json
+onboard-options.json
+DQ_TicketOutput_*.txt
+OffboardReport_*.html
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
