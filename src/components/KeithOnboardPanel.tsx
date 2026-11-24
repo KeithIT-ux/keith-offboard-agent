@@ -408,13 +408,16 @@ const PASSWORD_SYMBOLS = ['*', '!', '#', '$', '@'];
 
 /** Generates an 8–16 character password in the KEITH `2Wrong*Mayor2` format. */
 export function generateKeithTempPassword(): string {
-  const d1 = Math.floor(Math.random() * 8) + 2;
-  const d2 = Math.floor(Math.random() * 8) + 2;
+  const d = Math.floor(Math.random() * 8) + 2;
   const w1 = PASSWORD_WORDS_A[Math.floor(Math.random() * PASSWORD_WORDS_A.length)];
   const w2 = PASSWORD_WORDS_B[Math.floor(Math.random() * PASSWORD_WORDS_B.length)];
   const sym = PASSWORD_SYMBOLS[Math.floor(Math.random() * PASSWORD_SYMBOLS.length)];
-  const candidate = `${d1}${w1}${sym}${w2}${d2}`;
-  return candidate.slice(0, 16);
+  return `${d}${w1}${sym}${w2}${d}`;
+}
+
+/** Validates 8-16 chars, no whitespace, and matching leading/trailing digit. */
+export function isValidKeithTempPassword(pwd: string): boolean {
+  return pwd.length >= 8 && pwd.length <= 16 && /^(\d)\S*\1$/.test(pwd);
 }
 
 /** Auto-formats a 10-digit US cell number as `954.xxx.xxxx`. */
@@ -1544,7 +1547,7 @@ export default function KeithOnboardPanel({
   }, [effectiveAlias, directory]);
 
   // Password validation (8-16 characters)
-  const passwordValid = tempPassword.length >= 8 && tempPassword.length <= 16;
+  const passwordValid = isValidKeithTempPassword(tempPassword);
 
   // License availability & Out-of-Stock detection
   const bundleAvailableCount = options.licenses.bundles[licenseBundle]?.available ?? 0;
@@ -2124,7 +2127,7 @@ export default function KeithOnboardPanel({
                       passwordValid ? 'bg-[#327864]/15 text-[#327864]' : 'bg-red-100 text-red-700'
                     }`}
                   >
-                    {tempPassword.length} chars · {passwordValid ? 'Valid (8–16)' : 'Must be 8–16 chars'}
+                    {tempPassword.length} chars · {passwordValid ? 'Valid (8–16)' : '8–16 chars, same start/end digit'}
                   </span>
                 </label>
                 <input

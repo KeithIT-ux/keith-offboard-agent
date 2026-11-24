@@ -58,6 +58,7 @@ import LiveSubmissionProgress, {
 import {
   formatCellPhoneDot,
   generateKeithTempPassword,
+  isValidKeithTempPassword,
   normalizeE164Phone,
   type OnboardOptionsResponse,
 } from './KeithOnboardPanel';
@@ -1015,7 +1016,7 @@ export default function ItOnboardingWorkspace({
 
   const effectiveAlias = aliasResult?.effectiveAlias ?? '';
   const effectiveEmail = aliasResult?.effectiveEmail ?? '';
-  const passwordValid = tempPassword.length >= 8 && tempPassword.length <= 16;
+  const passwordValid = isValidKeithTempPassword(tempPassword);
 
   const sanitizedMobileDevices = useMemo(() => sanitizeMobileDevices(mobileDevices), [mobileDevices]);
   const requestedMobileItems = useMemo(() => getRequestedMobileEquipment(hr), [hr]);
@@ -1499,7 +1500,7 @@ export default function ItOnboardingWorkspace({
                               passwordValid ? 'bg-[#A0DDCF] text-[#1f1b24]' : 'bg-[#FC8473] text-white'
                             }`}
                           >
-                            {tempPassword.length} chars
+                            {tempPassword.length} chars{passwordValid ? '' : ' · Same start/end digit (8–16)'}
                           </span>
                         </label>
                         <input
