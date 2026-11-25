@@ -19,7 +19,7 @@ export const KEITH_PALETTE = {
 
 export type PortalRole = 'HR' | 'IT';
 
-export type HrTabId = 'hr-new-hire' | 'hr-history';
+export type HrTabId = 'hr-new-hire' | 'hr-history' | 'profile-change' | 'temp-leave';
 export type ItTabId = 'it-queue' | 'offboard' | 'no-mfa' | 'it-history' | 'hr-form';
 export type PortalTabId = HrTabId | ItTabId;
 
@@ -67,6 +67,7 @@ export const PORTAL_DEPARTMENTS = [
   'Marketing P2',
   'Operations',
   'Planning',
+  'Project Control',
   'SUE',
   'Survey',
   'Transportation',
@@ -298,7 +299,7 @@ export interface ItPart2Input {
   mobileDevices?: MobileDeviceAsset[];
 }
 
-export type SubmissionWorkflowType = 'Onboarding' | 'Offboarding';
+export type SubmissionWorkflowType = 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave';
 export type OnboardingSubmissionStatus =
   | 'SentForIT'
   | 'In Progress'
@@ -452,6 +453,10 @@ export interface PortalSubmissionRecord {
   offboardAutoReplyHtml?: string;
   offboardDelegates?: string[];
   offboardForwardTo?: string;
+  leaveAction?: 'Activate' | 'Restore' | string;
+  changeTypes?: string[];
+  changesApplied?: Array<{ field: string; before: string; after: string }>;
+  verificationResults?: string[];
 }
 
 export interface AliasCollisionResult {

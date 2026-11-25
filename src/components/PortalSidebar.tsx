@@ -11,11 +11,13 @@
 import {
   CalendarCheck2,
   ClipboardList,
+  Lock,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
   UserCheck,
+  UserCog,
   UserMinus,
   UserPlus,
 } from 'lucide-react';
@@ -31,6 +33,7 @@ export interface PortalSidebarProps {
   onSignOut: () => void;
   pendingHandoffCount: number;
   noMfaStagingCount: number;
+  activeTempLeaveCount?: number;
 }
 
 interface SidebarNavItem {
@@ -66,12 +69,21 @@ export default function PortalSidebar({
   onSignOut,
   pendingHandoffCount,
   noMfaStagingCount,
+  activeTempLeaveCount = 0,
 }: PortalSidebarProps) {
   const showItSections = effectiveRole === 'IT';
 
   const hrItems: SidebarNavItem[] = [
     { id: 'hr-new-hire', label: 'New Hire Request', icon: UserPlus },
     { id: 'hr-history', label: 'Submitted Hires & Dates', icon: CalendarCheck2 },
+    { id: 'profile-change', label: 'Profile & Status Change', icon: UserCog },
+    {
+      id: 'temp-leave',
+      label: 'Temporary Leave',
+      icon: Lock,
+      badge: activeTempLeaveCount,
+      badgeTone: 'amber',
+    },
   ];
 
   const itOperationItems: SidebarNavItem[] = [

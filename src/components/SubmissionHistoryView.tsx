@@ -28,6 +28,7 @@ import {
   FlaskConical,
   History,
   LoaderCircle,
+  Lock,
   Mail,
   PhoneCall,
   RefreshCw,
@@ -36,6 +37,7 @@ import {
   Smartphone,
   Trash2,
   UserCheck,
+  UserCog,
   UserMinus,
   UserPlus,
   Users,
@@ -113,7 +115,7 @@ export default function SubmissionHistoryView({
 }: SubmissionHistoryViewProps) {
   const effectiveViewerRole: PortalRole = viewerRole ?? mode;
   const [search, setSearch] = useState('');
-  const [workflowFilter, setWorkflowFilter] = useState<'ALL' | 'Onboarding' | 'Offboarding'>('ALL');
+  const [workflowFilter, setWorkflowFilter] = useState<'ALL' | 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave'>('ALL');
   const [showDryRuns, setShowDryRuns] = useState(false);
   const [copiedEmailId, setCopiedEmailId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -572,7 +574,7 @@ export default function SubmissionHistoryView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-200 bg-white px-5 py-3.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-xl bg-gray-100 p-1 text-xs font-semibold">
-              {(['ALL', 'Onboarding', 'Offboarding'] as const).map((f) => (
+              {(['ALL', 'Onboarding', 'Offboarding', 'ProfileChange', 'TempLeave'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -581,7 +583,7 @@ export default function SubmissionHistoryView({
                     workflowFilter === f ? 'bg-[#4C4256] text-white shadow-xs' : 'text-gray-600 hover:text-[#4C4256]'
                   }`}
                 >
-                  {f === 'ALL' ? 'All Workflows' : f}
+                  {f === 'ALL' ? 'All Workflows' : f === 'ProfileChange' ? 'Profile Change' : f === 'TempLeave' ? 'Temp Leave' : f}
                 </button>
               ))}
             </div>
@@ -658,11 +660,31 @@ export default function SubmissionHistoryView({
                           <div className="flex flex-wrap items-center gap-1">
                             <span
                               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white ${
-                                isOnboard ? 'bg-[#327864]' : 'bg-[#FC8473]'
+                                row.workflowType === 'Onboarding'
+                                  ? 'bg-[#327864]'
+                                  : row.workflowType === 'ProfileChange'
+                                    ? 'bg-[#536E83]'
+                                    : row.workflowType === 'TempLeave'
+                                      ? row.leaveAction === 'Restore'
+                                        ? 'bg-[#327864]'
+                                        : 'bg-[#4C4256]'
+                                      : 'bg-[#FC8473]'
                               }`}
                             >
-                              {isOnboard ? <UserPlus className="h-3 w-3" /> : <UserMinus className="h-3 w-3" />}
-                              {row.workflowType}
+                              {row.workflowType === 'Onboarding' ? (
+                                <UserPlus className="h-3 w-3" />
+                              ) : row.workflowType === 'ProfileChange' ? (
+                                <UserCog className="h-3 w-3" />
+                              ) : row.workflowType === 'TempLeave' ? (
+                                <Lock className="h-3 w-3" />
+                              ) : (
+                                <UserMinus className="h-3 w-3" />
+                              )}
+                              {row.workflowType === 'ProfileChange'
+                                ? 'Profile Change'
+                                : row.workflowType === 'TempLeave'
+                                  ? `Temp Leave${row.leaveAction ? ` \u00B7 ${row.leaveAction}` : ''}`
+                                  : row.workflowType}
                             </span>
                             {row.isDryRun && (
                               <span className="rounded-full bg-[#536E83]/15 px-2 py-0.5 text-[10px] font-bold text-[#536E83]">

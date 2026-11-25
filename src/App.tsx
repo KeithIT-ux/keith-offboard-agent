@@ -46,6 +46,8 @@ import {
 } from './components/KeithOnboardPanel';
 import NoMfaStagingView from './components/NoMfaStagingView';
 import PortalSidebar from './components/PortalSidebar';
+import ProfileChangeWorkspace, { type LifecycleDirectoryUser } from './components/ProfileChangeWorkspace';
+import TempLeaveWorkspace from './components/TempLeaveWorkspace';
 import RescheduleStartDateModal from './components/RescheduleStartDateModal';
 import SubmissionHistoryView from './components/SubmissionHistoryView';
 import {
@@ -143,6 +145,10 @@ function getViewContextMeta(
       return { section: 'HR WORKSPACE', title: 'New Hire Request' };
     case 'hr-history':
       return { section: 'HR WORKSPACE', title: 'Submitted Hires & Dates' };
+    case 'profile-change':
+      return { section: 'HR WORKSPACE', title: 'Profile & Status Change' };
+    case 'temp-leave':
+      return { section: 'HR WORKSPACE', title: 'Temporary Leave' };
     case 'it-queue':
       return hasOpenPart2
         ? { section: 'IT OPERATIONS', title: 'IT Onboarding Queue', subtitle: 'Part 2 Provisioning' }
@@ -294,11 +300,16 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   const resolveInitialTab = (): PortalTabId => {
     const raw = (deepLink.tab || '').toLowerCase();
     if (!isAuthenticatedIt) {
-      return raw === 'hr-history' ? 'hr-history' : 'hr-new-hire';
+      if (raw === 'hr-history') return 'hr-history';
+      if (raw === 'profile-change') return 'profile-change';
+      if (raw === 'temp-leave') return 'temp-leave';
+      return 'hr-new-hire';
     }
     if (raw === 'it-history' || raw === 'history') return 'it-history';
     if (raw === 'hr-form' || raw === 'hr-new-hire') return 'hr-new-hire';
     if (raw === 'hr-history') return 'hr-history';
+    if (raw === 'profile-change') return 'profile-change';
+    if (raw === 'temp-leave') return 'temp-leave';
     if (raw === 'offboard') return 'offboard';
     if (raw === 'no-mfa') return 'no-mfa';
     return 'it-queue';
@@ -317,6 +328,8 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   const [hrDryRunMode, setHrDryRunMode] = useState(false);
 
   const [directory, setDirectory] = useState<EntraUser[]>(FALLBACK_KEITH_USERS);
+  const [lifecycleDirectory, setLifecycleDirectory] = useState<LifecycleDirectoryUser[]>([]);
+  const [activeTempLeaveCount, setActiveTempLeaveCount] = useState(0);
   const [directorySyncing, setDirectorySyncing] = useState(false);
   const [submissions, setSubmissions] = useState<PortalSubmissionRecord[]>([]);
   const [submissionsLoading, setSubmissionsLoading] = useState(false);
@@ -334,6 +347,51 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   } | null>(null);
 
   const effectiveRole: PortalRole = isAuthenticatedIt && !previewAsHr ? 'IT' : 'HR';
+
+  const refreshLifecycleData = useCallback(async () => {
+    const hdrs = {
+      Accept: 'application/json',
+      'x-keith-user-email': currentUser.email,
+      'x-keith-user-role': currentUser.role,
+    };
+    try {
+      const [dirRes, leaveRes] = await Promise.all([
+        fetch('/api/lifecycle/directory', { headers: hdrs, cache: 'no-store' }).catch(() => null),
+        fetch('/api/temp-leave/records', { headers: hdrs, cache: 'no-store' }).catch(() => null),
+      ]);
+      if (dirRes && dirRes.ok) {
+        const d = (await dirRes.json()) as { ok?: boolean; users?: LifecycleDirectoryUser[] };
+        if (d.ok && Array.isArray(d.users) && d.users.length > 0) {
+          setLifecycleDirectory(d.users);
+        }
+      }
+      if (leaveRes && leaveRes.ok) {
+        const l = (await leaveRes.json()) as { ok?: boolean; records?: Array<{ status?: string }> };
+        if (l.ok && Array.isArray(l.records)) {
+          setActiveTempLeaveCount(l.records.filter((r) => r.status === 'Active').length);
+        }
+      }
+    } catch {
+      /* ignore while offline */
+    }
+  }, [currentUser.email, currentUser.role]);
+
+  useEffect(() => {
+    void refreshLifecycleData();
+  }, [refreshLifecycleData, directory]);
+
+  const effectiveLifecycleDirectory = useMemo<LifecycleDirectoryUser[]>(() => {
+    if (lifecycleDirectory.length > 0) return lifecycleDirectory;
+    return directory.map((u) => ({
+      alias: u.alias,
+      samAccountName: u.alias,
+      name: u.displayName,
+      displayName: u.displayName,
+      email: u.mail,
+      title: u.jobTitle,
+      department: u.department,
+    }));
+  }, [lifecycleDirectory, directory]);
 
   const refreshDirectory = useCallback(async () => {
     setDirectorySyncing(true);
@@ -516,7 +574,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   const handleTogglePreviewAsHr = () => {
     if (!isAuthenticatedIt) return;
     if (!previewAsHr) {
-      if (activeTab !== 'hr-new-hire' && activeTab !== 'hr-history') {
+      if (activeTab !== 'hr-new-hire' && activeTab !== 'hr-history' && activeTab !== 'profile-change' && activeTab !== 'temp-leave') {
         setLastItTab(activeTab);
         setActiveTab('hr-new-hire');
       }
@@ -528,7 +586,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   };
 
   const handleSelectTab = (tab: PortalTabId) => {
-    if (effectiveRole === 'HR' && tab !== 'hr-new-hire' && tab !== 'hr-history') {
+    if (effectiveRole === 'HR' && tab !== 'hr-new-hire' && tab !== 'hr-history' && tab !== 'profile-change' && tab !== 'temp-leave') {
       return;
     }
     setActiveTab(tab);
@@ -605,6 +663,8 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
     ((activeTab === 'it-queue' && Boolean(activeSelectedHandoff)) ||
       activeTab === 'hr-new-hire' ||
       activeTab === 'hr-form' ||
+      activeTab === 'profile-change' ||
+      activeTab === 'temp-leave' ||
       activeTab === 'offboard' ||
       activeTab === 'no-mfa');
 
@@ -624,6 +684,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
         onSignOut={() => void signOut()}
         pendingHandoffCount={pendingItHandoffs.length}
         noMfaStagingCount={noMfaStagingCount}
+        activeTempLeaveCount={activeTempLeaveCount}
       />
 
       {/* Right Workspace Column: Slim 56px Context Bar + Natural-Scroll Main Canvas */}
@@ -796,6 +857,36 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
           )}
 
           {/* IT OPERATIONS — IT Onboarding Queue (Rendered ONLY when effectiveRole === 'IT') */}
+          {/* HR & IT SHARED — Automated Employee Profile & Status Change */}
+          {activeTab === 'profile-change' && (
+            <ProfileChangeWorkspace
+              currentUser={currentUser}
+              effectiveRole={effectiveRole}
+              directory={effectiveLifecycleDirectory}
+              runMode={effectiveRole === 'IT' ? itRunMode : 'LiveWebhook'}
+              onCompleted={() => {
+                void refreshDirectory();
+                void refreshLifecycleData();
+                void refreshSubmissions();
+              }}
+            />
+          )}
+
+          {/* HR & IT SHARED — Temporary Leave (Freeze & Original Password Restore) */}
+          {activeTab === 'temp-leave' && (
+            <TempLeaveWorkspace
+              currentUser={currentUser}
+              effectiveRole={effectiveRole}
+              directory={effectiveLifecycleDirectory}
+              runMode={effectiveRole === 'IT' ? itRunMode : 'LiveWebhook'}
+              onActiveCountChange={setActiveTempLeaveCount}
+              onCompleted={() => {
+                void refreshLifecycleData();
+                void refreshSubmissions();
+              }}
+            />
+          )}
+
           {effectiveRole === 'IT' && activeTab === 'it-queue' && (
             <ItOnboardingWorkspace
               currentUser={currentUser}
