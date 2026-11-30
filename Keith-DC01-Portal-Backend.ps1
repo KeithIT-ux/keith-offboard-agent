@@ -5247,6 +5247,640 @@ function Invoke-KeithPortalApiRoute {
         return $true
     }
 
+    # ==========================================================================
+    # 8. LIFECYCLE AUTOMATION: Profile Changes, Temporary Leave & Scheduler
+    # ==========================================================================
+    if ($method -eq 'GET' -and $path -eq '/api/lifecycle/directory') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $usersPath = 'C:\PS\users.json'
+        $users = @()
+        if (Test-Path -LiteralPath $usersPath) {
+            try {
+                $uRaw = [System.IO.File]::ReadAllText($usersPath, [System.Text.Encoding]::UTF8)
+                if (-not [string]::IsNullOrWhiteSpace($uRaw)) { $users = @(($uRaw | ConvertFrom-Json) | ForEach-Object { $_ }) }
+            } catch {}
+        }
+        Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; users = @($users) } -StatusCode 200
+        return $true
+    }
+    # ==========================================================================
+    if ($method -eq 'POST' -and $path -eq '/api/lifecycle/teams-card') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Forbidden' } -StatusCode 403
+            return $true
+        }
+        $body = Read-KeithHttpBodyJson -Request $Request
+        $webhookUrl = [string]$script:KeithConfig.TeamsWebhookUrl
+        if ([string]::IsNullOrWhiteSpace($webhookUrl)) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; sent = $false; error = 'Teams webhook URL not configured.' } -StatusCode 200
+            return $true
+        }
+        $tTitle  = if ($body.title) { [string]$body.title } else { 'KEITH Lifecycle Update' }
+        $tSub    = if ($body.subtitle) { [string]$body.subtitle } else { '' }
+        $tColor  = if ($body.color) { [string]$body.color } else { 'Good' }
+        $tUrl    = if ($body.actionUrl) { [string]$body.actionUrl } else { "$($script:KeithConfig.PortalBaseUrl.TrimEnd('/'))/?tab=it-history" }
+        $tLabel  = if ($body.actionLabel) { [string]$body.actionLabel } else { 'Open KEITH Portal' }
+        $tFacts  = @()
+        if ($body.facts) {
+            foreach ($f in @($body.facts)) {
+                $tFacts += @{ title = [string]$f.title; value = [string]$f.value }
+            }
+        }
+        $factsHtml = ($tFacts | ForEach-Object { "<strong>$(ConvertTo-KeithHtmlEncoded $_.title):</strong> $(ConvertTo-KeithHtmlEncoded $_.value)" }) -join '<br/>'
+        $summaryHtml = "<p><strong>$(ConvertTo-KeithHtmlEncoded $tTitle)</strong><br/>$(ConvertTo-KeithHtmlEncoded $tSub)</p><p>$factsHtml<br/><a href=`"$tUrl`">$(ConvertTo-KeithHtmlEncoded $tLabel) →</a></p>"
+
+        $cardElements = @(
+            @{ type = 'TextBlock'; text = $tTitle; weight = 'Bolder'; size = 'Medium'; color = $tColor; wrap = $true }
+        )
+        if ($tSub) {
+            $cardElements += @{ type = 'TextBlock'; text = $tSub; isSubtle = $true; spacing = 'None'; wrap = $true }
+        }
+        if ($tFacts.Count -gt 0) {
+            $cardElements += @{ type = 'FactSet'; facts = $tFacts }
+        }
+
+        $cardBody = @{
+            type        = 'message'
+            text        = $summaryHtml
+            attachments = @(
+                @{
+                    contentType = 'application/vnd.microsoft.card.adaptive'
+                    contentUrl  = $null
+                    content     = @{
+                        '$schema' = 'http://adaptivecards.io/schemas/adaptive-card.json'
+                        type      = 'AdaptiveCard'
+                        version   = '1.4'
+                        body      = $cardElements
+                        actions   = @(@{ type = 'Action.OpenUrl'; title = $tLabel; url = $tUrl })
+                    }
+                }
+            )
+        }
+        try {
+            [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+            $tok = Get-KeithOAuth2ClientCredentialsToken -Scope $script:KeithConfig.FlowScope
+            $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($cardBody | ConvertTo-Json -Depth 14))
+            $resp = Invoke-WebRequest -Method Post -Uri $webhookUrl -Headers @{ Authorization = "Bearer $($tok.accessToken)"; 'Content-Type' = 'application/json; charset=utf-8' } -Body $jsonBytes -UseBasicParsing -TimeoutSec 12 -ErrorAction Stop
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; sent = $true; statusCode = [int]$resp.StatusCode } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; sent = $false; error = $_.Exception.Message } -StatusCode 200
+        }
+        return $true
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/lifecycle/job-status') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $rawId  = Get-KeithFirstString @([string]$Request.QueryString['jobId'], [string]$Request.QueryString['handoffId'])
+        $safeId = ($rawId -replace '[^a-zA-Z0-9\-_]', '')
+        if ([string]::IsNullOrWhiteSpace($safeId)) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Missing jobId parameter.' } -StatusCode 400
+            return $true
+        }
+        $logsDir = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+        if ([string]::IsNullOrWhiteSpace($logsDir)) { $logsDir = 'C:\PS\Logs' }
+        $jobPath = Join-Path $logsDir "lifecycle-job-$safeId.json"
+        if (-not (Test-Path -LiteralPath $jobPath -PathType Leaf)) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "Lifecycle job '$safeId' not found." } -StatusCode 404
+            return $true
+        }
+        try {
+            $jobObj = ([System.IO.File]::ReadAllText($jobPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json -ErrorAction Stop
+            if ([string]$jobObj.state -eq 'Failed') {
+                $trPath = Join-Path $logsDir "lifecycle-transcript-$safeId.log"
+                if (Test-Path -LiteralPath $trPath -PathType Leaf) {
+                    $tail = @(Get-Content -LiteralPath $trPath -Tail 20 -ErrorAction SilentlyContinue)
+                    $jobObj | Add-Member -NotePropertyName 'transcriptTail' -NotePropertyValue $tail -Force
+                }
+            }
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; job = $jobObj } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/lifecycle/scheduled') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $logsDir   = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+        $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+        $items = @()
+        if (Test-Path -LiteralPath $schedFile) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)
+                if (-not [string]::IsNullOrWhiteSpace($raw)) { $items = @(($raw | ConvertFrom-Json) | ForEach-Object { $_ }) }
+            } catch {}
+        }
+        Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; jobs = @($items) } -StatusCode 200
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/lifecycle/cancel-scheduled') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $body      = Read-KeithHttpBodyJson -Request $Request
+        $targetId  = [string]$body.jobId
+        $logsDir   = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+        $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+        $utf8      = New-Object System.Text.UTF8Encoding($false)
+        $updated   = $false
+        if (Test-Path -LiteralPath $schedFile) {
+            $jobs = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ })
+            foreach ($j in $jobs) {
+                if ([string]$j.jobId -eq $targetId -and [string]$j.status -eq 'Scheduled') {
+                    $j.status = 'Cancelled'
+                    $j | Add-Member -NotePropertyName 'cancelledAt' -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force
+                    $j | Add-Member -NotePropertyName 'cancelledBy' -NotePropertyValue ([string]$callerEmail) -Force
+                    $updated = $true
+                }
+            }
+            $tmp = "$schedFile.tmp"
+            [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($jobs) -Depth 8), $utf8)
+            Move-Item -LiteralPath $tmp -Destination $schedFile -Force
+        }
+        Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $updated; jobId = $targetId } -StatusCode 200
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/profile-change/submit') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        try {
+            $body        = Read-KeithHttpBodyJson -Request $Request
+            $logsDir     = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+            $utf8        = New-Object System.Text.UTF8Encoding($false)
+            $isDryRun    = [bool]$body.isDryRun
+            $randHex     = -join ((1..6) | ForEach-Object { '{0:X}' -f (Get-Random -Maximum 16) })
+            $jobId       = "KEITH-PC-$(Get-Date -Format 'yyyyMMdd')-$randHex"
+            $payloadPath = Join-Path $logsDir "lifecycle-payload-$jobId.json"
+
+            $payloadObj = [ordered]@{
+                jobId            = $jobId
+                workflowType     = 'ProfileChange'
+                isDryRun         = $isDryRun
+                employeeName     = [string]$body.employeeName
+                employeeAlias    = [string]$body.employeeAlias
+                employeeEmail    = [string]$body.employeeEmail
+                effectiveDate    = if ($body.effectiveDate) { [string]$body.effectiveDate } else { (Get-Date -Format 'yyyy-MM-dd') }
+                executionMode    = if ($body.executionMode) { [string]$body.executionMode } else { 'Immediate' }
+                scheduledForUtc  = [string]$body.scheduledForUtc
+                changeTypes      = @($body.changeTypes)
+                changes          = $body.changes
+                submittedByName  = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                submittedByEmail = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+                executedByName   = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                executedByEmail  = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+            }
+            [System.IO.File]::WriteAllText($payloadPath, ($payloadObj | ConvertTo-Json -Depth 10), $utf8)
+
+            $runScheduled = (-not $isDryRun) -and ($payloadObj.executionMode -eq 'Scheduled') -and (-not [string]::IsNullOrWhiteSpace($payloadObj.scheduledForUtc))
+            if ($runScheduled) {
+                $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+                $schedList = @()
+                if (Test-Path -LiteralPath $schedFile) {
+                    try { $schedList = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ }) } catch {}
+                }
+                $schedEntry = [ordered]@{
+                    jobId           = $jobId
+                    workflowType    = 'ProfileChange'
+                    action          = 'Apply'
+                    employeeName    = $payloadObj.employeeName
+                    employeeAlias   = $payloadObj.employeeAlias
+                    employeeEmail   = $payloadObj.employeeEmail
+                    summary         = (@($payloadObj.changeTypes) -join ', ')
+                    effectiveDate   = $payloadObj.effectiveDate
+                    scheduledForUtc = $payloadObj.scheduledForUtc
+                    submittedByName = $payloadObj.submittedByName
+                    submittedByEmail= $payloadObj.submittedByEmail
+                    payloadPath     = $payloadPath
+                    status          = 'Scheduled'
+                    createdAt       = (Get-Date).ToUniversalTime().ToString('o')
+                }
+                $tmp = "$schedFile.tmp"
+                [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject (@($schedEntry) + @($schedList)) -Depth 8), $utf8)
+                Move-Item -LiteralPath $tmp -Destination $schedFile -Force
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; scheduled = $true; jobId = $jobId; scheduledForUtc = $payloadObj.scheduledForUtc } -StatusCode 200
+                return $true
+            }
+
+            $initJob = [ordered]@{
+                jobId        = $jobId
+                workflowType = 'ProfileChange'
+                isDryRun     = $isDryRun
+                state        = 'Running'
+                percent      = 5
+                activeStage  = 0
+                employeeName = $payloadObj.employeeName
+                email        = $payloadObj.employeeEmail
+                startedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                stages       = @(
+                    [ordered]@{ id = 'preflight'; label = 'Pre-Flight & Snapshot'; status = 'running'; detail = 'Dispatching verified automation engine...' },
+                    [ordered]@{ id = 'ad_write';  label = 'Active Directory Write & Read-Back'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'entra_sync';label = 'Entra Delta Sync & Cloud Verification'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'm365_align';label = 'Teams E911, Groups & Alias Sync'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'notify';    label = 'Directory Cache, IT Email & Teams Alert'; status = 'pending'; detail = 'Waiting...' }
+                )
+                logs         = @("[$(Get-Date -Format 'HH:mm:ss')] Dispatched Invoke-KeithProfileChange.ps1 ($jobId).")
+            }
+            [System.IO.File]::WriteAllText((Join-Path $logsDir "lifecycle-job-$jobId.json"), ($initJob | ConvertTo-Json -Depth 8), $utf8)
+
+            $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\PS\Invoke-KeithProfileChange.ps1', '-PayloadPath', $payloadPath, '-JobId', $jobId)
+            if ($isDryRun) { $psArgs += '-DryRun' }
+            Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList $psArgs
+
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; dispatched = $true; jobId = $jobId; isDryRun = $isDryRun } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/profile-change/run-now') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $body      = Read-KeithHttpBodyJson -Request $Request
+        $targetId  = [string]$body.jobId
+        $logsDir   = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+        $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+        $utf8      = New-Object System.Text.UTF8Encoding($false)
+        $foundJob  = $null
+        if (Test-Path -LiteralPath $schedFile) {
+            $jobs = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ })
+            foreach ($j in $jobs) {
+                if ([string]$j.jobId -eq $targetId -and [string]$j.status -eq 'Scheduled') {
+                    $j.status = 'Dispatched'
+                    $j | Add-Member -NotePropertyName 'dispatchedAt' -NotePropertyValue (Get-Date).ToUniversalTime().ToString('o') -Force
+                    $foundJob = $j
+                    break
+                }
+            }
+            if ($foundJob) {
+                $tmp = "$schedFile.tmp"
+                [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($jobs) -Depth 8), $utf8)
+                Move-Item -LiteralPath $tmp -Destination $schedFile -Force
+                $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\PS\Invoke-KeithProfileChange.ps1', '-PayloadPath', ([string]$foundJob.payloadPath), '-JobId', $targetId)
+                Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList $psArgs
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; dispatched = $true; jobId = $targetId } -StatusCode 200
+                return $true
+            }
+        }
+        Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "Scheduled job '$targetId' not found." } -StatusCode 404
+        return $true
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/temp-leave/records') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        $logsDir   = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+        $leaveFile = Join-Path $logsDir 'temp-leave-state.json'
+        $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+        $records   = @()
+        $scheduled = @()
+        if (Test-Path -LiteralPath $leaveFile) {
+            try { $records = @((([System.IO.File]::ReadAllText($leaveFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ }) } catch {}
+        }
+        if (Test-Path -LiteralPath $schedFile) {
+            try {
+                $allSched = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ })
+                $scheduled = @($allSched | Where-Object { $_.workflowType -eq 'TempLeave' -and $_.status -eq 'Scheduled' })
+            } catch {}
+        }
+        Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; records = @($records); scheduled = @($scheduled) } -StatusCode 200
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/temp-leave/seed-vault') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may seed the encrypted password vault.' } -StatusCode 403
+            return $true
+        }
+        try {
+            $body  = Read-KeithHttpBodyJson -Request $Request
+            $alias = ([string]$body.employeeAlias).Trim().ToLower()
+            $sam   = Get-KeithFirstString @([string]$body.samAccountName, $alias)
+            $pwd   = [string]$body.currentPassword
+            if ([string]::IsNullOrWhiteSpace($alias) -or [string]::IsNullOrWhiteSpace($pwd)) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Missing employeeAlias or currentPassword.' } -StatusCode 400
+                return $true
+            }
+            . 'C:\PS\Keith-CredentialVault.ps1'
+            Save-KeithVaultPassword -Alias $alias -SamAccountName $sam -PlainPassword $pwd -UpdatedBy ([string]$callerEmail) -Source 'PortalItSeed' -VerifyAgainstAD | Out-Null
+
+            # Flip hasVaultedPassword flag in C:\PS\users.json immediately
+            $usersPath = 'C:\PS\users.json'
+            if (Test-Path -LiteralPath $usersPath) {
+                try {
+                    $uList = @((([System.IO.File]::ReadAllText($usersPath, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ })
+                    foreach ($u in $uList) {
+                        if ([string]$u.alias -eq $alias) {
+                            $u | Add-Member -NotePropertyName 'hasVaultedPassword' -NotePropertyValue $true -Force
+                        }
+                    }
+                    $utf8 = New-Object System.Text.UTF8Encoding($false)
+                    $tmp  = "$usersPath.tmp"
+                    [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($uList) -Depth 5), $utf8)
+                    Move-Item -LiteralPath $tmp -Destination $usersPath -Force
+                } catch {}
+            }
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; alias = $alias; verified = $true } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 400
+        }
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/temp-leave/activate') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        try {
+            $body     = Read-KeithHttpBodyJson -Request $Request
+            $logsDir  = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+            $utf8     = New-Object System.Text.UTF8Encoding($false)
+            $isDryRun = [bool]$body.isDryRun
+            $alias    = ([string]$body.employeeAlias).Trim().ToLower()
+            $sam      = Get-KeithFirstString @([string]$body.samAccountName, $alias)
+
+            . 'C:\PS\Keith-CredentialVault.ps1'
+            $hasVault = Test-KeithVaultHasUser -Alias $alias
+            if (-not $hasVault) {
+                if ($role -eq 'IT' -and -not [string]::IsNullOrWhiteSpace([string]$body.currentPassword)) {
+                    if ($isDryRun) {
+                        if (-not (Test-KeithAdPassword -SamAccountName $sam -PlainPassword ([string]$body.currentPassword))) {
+                            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Provided current password failed AD validation.' } -StatusCode 400
+                            return $true
+                        }
+                    } else {
+                        Save-KeithVaultPassword -Alias $alias -SamAccountName $sam -PlainPassword ([string]$body.currentPassword) -UpdatedBy ([string]$callerEmail) -Source 'TempLeaveActivate' -VerifyAgainstAD | Out-Null
+                    }
+                } else {
+                    Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "Original password for '$alias' is not yet vaulted. Ask IT to verify & seed it once before placing on Temporary Leave." } -StatusCode 400
+                    return $true
+                }
+            }
+
+            $randHex     = -join ((1..6) | ForEach-Object { '{0:X}' -f (Get-Random -Maximum 16) })
+            $jobId       = "KEITH-TL-$(Get-Date -Format 'yyyyMMdd')-$randHex"
+            $payloadPath = Join-Path $logsDir "lifecycle-payload-$jobId.json"
+            $schedReturn = if ($body.scheduledReturnAt) { [string]$body.scheduledReturnAt } else { '' }
+
+            # Note: Never write plaintext currentPassword to disk payload (already DPAPI-vaulted above)
+            $payloadObj = [ordered]@{
+                jobId             = $jobId
+                workflowType      = 'TempLeave'
+                action            = 'Activate'
+                isDryRun          = $isDryRun
+                employeeName      = [string]$body.employeeName
+                employeeAlias     = $alias
+                employeeEmail     = [string]$body.employeeEmail
+                executionMode     = if ($body.executionMode) { [string]$body.executionMode } else { 'Immediate' }
+                scheduledStartUtc = [string]$body.scheduledStartUtc
+                scheduledReturnAt = $schedReturn
+                setAutoReply      = [bool]$body.setAutoReply
+                autoReplyMessage  = [string]$body.autoReplyMessage
+                notes             = [string]$body.notes
+                submittedByName   = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                submittedByEmail  = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+                executedByName    = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                executedByEmail   = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+            }
+            [System.IO.File]::WriteAllText($payloadPath, ($payloadObj | ConvertTo-Json -Depth 8), $utf8)
+
+            # Register optional Scheduled Auto-Return job (if not dry-run)
+            $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+            $schedList = @()
+            if (Test-Path -LiteralPath $schedFile) {
+                try { $schedList = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ }) } catch {}
+            }
+            $schedDirty = $false
+
+            if ((-not $isDryRun) -and (-not [string]::IsNullOrWhiteSpace($schedReturn))) {
+                $retHex     = -join ((1..6) | ForEach-Object { '{0:X}' -f (Get-Random -Maximum 16) })
+                $retJobId   = "KEITH-TLR-$(Get-Date -Format 'yyyyMMdd')-$retHex"
+                $retPayload = Join-Path $logsDir "lifecycle-payload-$retJobId.json"
+                $retObj = [ordered]@{
+                    jobId            = $retJobId
+                    workflowType     = 'TempLeave'
+                    action           = 'Restore'
+                    isDryRun         = $false
+                    isEarlyReturn    = $false
+                    employeeName     = $payloadObj.employeeName
+                    employeeAlias    = $alias
+                    employeeEmail    = $payloadObj.employeeEmail
+                    submittedByName  = 'Scheduled Auto-Return'
+                    submittedByEmail = $payloadObj.submittedByEmail
+                    executedByName   = 'KEITH Portal Scheduler'
+                    executedByEmail  = 'IT@keithteam.com'
+                }
+                [System.IO.File]::WriteAllText($retPayload, ($retObj | ConvertTo-Json -Depth 8), $utf8)
+                $schedList = @([ordered]@{
+                    jobId           = $retJobId
+                    workflowType    = 'TempLeave'
+                    action          = 'Restore'
+                    employeeName    = $payloadObj.employeeName
+                    employeeAlias   = $alias
+                    employeeEmail   = $payloadObj.employeeEmail
+                    summary         = 'Scheduled Temp Leave Auto-Return'
+                    scheduledForUtc = ([datetime]::Parse($schedReturn)).ToUniversalTime().ToString('o')
+                    submittedByName = $payloadObj.submittedByName
+                    submittedByEmail= $payloadObj.submittedByEmail
+                    payloadPath     = $retPayload
+                    status          = 'Scheduled'
+                    createdAt       = (Get-Date).ToUniversalTime().ToString('o')
+                }) + @($schedList)
+                $schedDirty = $true
+            }
+
+            $runScheduledStart = (-not $isDryRun) -and ($payloadObj.executionMode -eq 'Scheduled') -and (-not [string]::IsNullOrWhiteSpace($payloadObj.scheduledStartUtc))
+            if ($runScheduledStart) {
+                $schedList = @([ordered]@{
+                    jobId           = $jobId
+                    workflowType    = 'TempLeave'
+                    action          = 'Activate'
+                    employeeName    = $payloadObj.employeeName
+                    employeeAlias   = $alias
+                    employeeEmail   = $payloadObj.employeeEmail
+                    summary         = 'Scheduled Temp Leave Freeze'
+                    scheduledForUtc = $payloadObj.scheduledStartUtc
+                    submittedByName = $payloadObj.submittedByName
+                    submittedByEmail= $payloadObj.submittedByEmail
+                    payloadPath     = $payloadPath
+                    status          = 'Scheduled'
+                    createdAt       = (Get-Date).ToUniversalTime().ToString('o')
+                }) + @($schedList)
+                $schedDirty = $true
+            }
+
+            if ($schedDirty) {
+                $tmp = "$schedFile.tmp"
+                [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($schedList) -Depth 8), $utf8)
+                Move-Item -LiteralPath $tmp -Destination $schedFile -Force
+            }
+
+            if ($runScheduledStart) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; scheduled = $true; jobId = $jobId; scheduledStartUtc = $payloadObj.scheduledStartUtc } -StatusCode 200
+                return $true
+            }
+
+            $initJob = [ordered]@{
+                jobId        = $jobId
+                workflowType = 'TempLeave'
+                action       = 'Activate'
+                isDryRun     = $isDryRun
+                state        = 'Running'
+                percent      = 5
+                activeStage  = 0
+                employeeName = $payloadObj.employeeName
+                email        = $payloadObj.employeeEmail
+                startedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                stages       = @(
+                    [ordered]@{ id = 'vault';    label = 'Pre-Flight & Original Password Vault Check'; status = 'running'; detail = 'Dispatching Temp Leave freeze engine...' },
+                    [ordered]@{ id = 'ad_lock';  label = 'Lock On-Premises AD Password'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'm365_phs'; label = 'Verify M365 Password Sync (Event 657)'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'revoke';   label = 'Revoke M365 Sessions & Optional OOO'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'notify';   label = 'Update Leave State, IT Email & Teams'; status = 'pending'; detail = 'Waiting...' }
+                )
+                logs         = @("[$(Get-Date -Format 'HH:mm:ss')] Dispatched Invoke-KeithTempLeave.ps1 [Activate] ($jobId).")
+            }
+            [System.IO.File]::WriteAllText((Join-Path $logsDir "lifecycle-job-$jobId.json"), ($initJob | ConvertTo-Json -Depth 8), $utf8)
+
+            $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\PS\Invoke-KeithTempLeave.ps1', '-PayloadPath', $payloadPath, '-JobId', $jobId)
+            if ($isDryRun) { $psArgs += '-DryRun' }
+            Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList $psArgs
+
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; dispatched = $true; jobId = $jobId; isDryRun = $isDryRun } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/temp-leave/restore') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -notin @('HR', 'IT')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Unauthorized' } -StatusCode 403
+            return $true
+        }
+        try {
+            $body     = Read-KeithHttpBodyJson -Request $Request
+            $logsDir  = Split-Path -Path $script:KeithConfig.SubmissionsPath -Parent
+            $utf8     = New-Object System.Text.UTF8Encoding($false)
+            $isDryRun = [bool]$body.isDryRun
+            $alias    = ([string]$body.employeeAlias).Trim().ToLower()
+            $randHex  = -join ((1..6) | ForEach-Object { '{0:X}' -f (Get-Random -Maximum 16) })
+            $jobId    = "KEITH-TLR-$(Get-Date -Format 'yyyyMMdd')-$randHex"
+            $payloadPath = Join-Path $logsDir "lifecycle-payload-$jobId.json"
+
+            # Cancel any pending scheduled auto-return for this alias so it won't fire twice
+            $schedFile = Join-Path $logsDir 'scheduled-lifecycle-jobs.json'
+            if ((-not $isDryRun) -and (Test-Path -LiteralPath $schedFile)) {
+                try {
+                    $sJobs = @((([System.IO.File]::ReadAllText($schedFile, [System.Text.Encoding]::UTF8)) | ConvertFrom-Json) | ForEach-Object { $_ })
+                    $sDirty = $false
+                    foreach ($sj in $sJobs) {
+                        if ($sj.workflowType -eq 'TempLeave' -and $sj.action -eq 'Restore' -and $sj.employeeAlias -eq $alias -and $sj.status -eq 'Scheduled') {
+                            $sj.status = 'Cancelled (Early Return)'
+                            $sDirty = $true
+                        }
+                    }
+                    if ($sDirty) {
+                        $tmp = "$schedFile.tmp"
+                        [System.IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject @($sJobs) -Depth 8), $utf8)
+                        Move-Item -LiteralPath $tmp -Destination $schedFile -Force
+                    }
+                } catch {}
+            }
+
+            $payloadObj = [ordered]@{
+                jobId            = $jobId
+                workflowType     = 'TempLeave'
+                action           = 'Restore'
+                isDryRun         = $isDryRun
+                isEarlyReturn    = if ($null -ne $body.isEarlyReturn) { [bool]$body.isEarlyReturn } else { $true }
+                employeeName     = [string]$body.employeeName
+                employeeAlias    = $alias
+                employeeEmail    = [string]$body.employeeEmail
+                submittedByName  = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                submittedByEmail = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+                executedByName   = Get-KeithFirstString @([string]$body.submittedByName, [string]$callerEmail, 'KEITH Portal')
+                executedByEmail  = Get-KeithFirstString @([string]$callerEmail, [string]$body.submittedByEmail, 'IT@keithteam.com')
+            }
+            [System.IO.File]::WriteAllText($payloadPath, ($payloadObj | ConvertTo-Json -Depth 8), $utf8)
+
+            $initJob = [ordered]@{
+                jobId        = $jobId
+                workflowType = 'TempLeave'
+                action       = 'Restore'
+                isDryRun     = $isDryRun
+                state        = 'Running'
+                percent      = 5
+                activeStage  = 0
+                employeeName = $payloadObj.employeeName
+                email        = $payloadObj.employeeEmail
+                startedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                updatedAt    = (Get-Date).ToUniversalTime().ToString('o')
+                stages       = @(
+                    [ordered]@{ id = 'vault';    label = 'Decrypt Vaulted Original Password'; status = 'running'; detail = 'Dispatching Temp Leave restore engine...' },
+                    [ordered]@{ id = 'ad_rest';  label = 'Restore Original AD Password & Verify Login'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'm365_phs'; label = 'Verify M365 Password Restore (Event 657)'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'ooo_clr';  label = 'Clear Temporary Leave Auto-Reply'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'notify';   label = 'Mark Returned, IT Email & Teams Alert'; status = 'pending'; detail = 'Waiting...' }
+                )
+                logs         = @("[$(Get-Date -Format 'HH:mm:ss')] Dispatched Invoke-KeithTempLeave.ps1 [Restore] ($jobId).")
+            }
+            [System.IO.File]::WriteAllText((Join-Path $logsDir "lifecycle-job-$jobId.json"), ($initJob | ConvertTo-Json -Depth 8), $utf8)
+
+            $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\PS\Invoke-KeithTempLeave.ps1', '-PayloadPath', $payloadPath, '-JobId', $jobId)
+            if ($isDryRun) { $psArgs += '-DryRun' }
+            Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList $psArgs
+
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; dispatched = $true; jobId = $jobId; isDryRun = $isDryRun } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
     return $false
 }
 

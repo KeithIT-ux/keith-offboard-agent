@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     KEITH People & Access Portal - Full Live Cloud Provisioning Engine for KEITH-DC01.
 
@@ -55,6 +55,9 @@ $script:StandardUsersOu           = 'OU=Users (Sync),OU=KAAI,DC=kaai,DC=local'
 $script:Kb4ExclusionUsersOu       = 'OU=KB4 Exclusions,OU=Users (Sync),OU=KAAI,DC=kaai,DC=local'
 $script:DuoUsersGroupName         = 'DUO Users'
 $script:NoMfaGroupId              = '84a89bcb-0a34-43f8-abba-1bedd3429b7a'
+$script:KeithEngageGroupId        = 'a8bc200d-7866-4d74-bd7c-030c44756ece'
+$script:KeithEngageGroupName      = 'The KEITH Team'
+$script:KeithEngageGroupMail      = 'keithteam@keithteam.com'
 
 $script:MailSender                = 'IT@keithteam.com'
 $script:DqRecipientEmail          = 'helpdesk@dynamicquest.com'
@@ -651,19 +654,39 @@ $alias              = Get-FirstNonEmptyString @($payload.alias, $(if ($itData) {
 $title              = Get-FirstNonEmptyString @($payload.title, $(if ($hrData) { $hrData.professionalTitle } else { $null }))
 $department         = Get-FirstNonEmptyString @($payload.department, $(if ($hrData) { $hrData.department } else { $null }))
 $office             = Get-FirstNonEmptyString @($payload.location, $(if ($hrData) { $hrData.location } else { $null }))
+if (-not [string]::IsNullOrWhiteSpace($office)) {
+    $office = switch ($office.Trim().ToLower()) {
+        'corporate office' { 'Pompano Beach' }
+        'pompano'          { 'Pompano Beach' }
+        'pompano beach'    { 'Pompano Beach' }
+        'west palm'        { 'West Palm Beach' }
+        'west palm beach'  { 'West Palm Beach' }
+        'port st. lucie'   { 'Port Saint Lucie' }
+        'port saint lucie' { 'Port Saint Lucie' }
+        'miami'            { 'Miami' }
+        'orlando'          { 'Orlando' }
+        'remote'           { 'Remote' }
+        default            { $office.Trim() }
+    }
+}
 $startDate          = Get-FirstNonEmptyString @($payload.startDate, $(if ($hrData) { $hrData.startDate } else { $null }))
 $certificationsLine = Get-FirstNonEmptyString @($payload.certificationsLine)
 $supervisorName     = Get-FirstNonEmptyString @($payload.supervisorName, $(if ($hrData) { $hrData.supervisorName } else { $null }), $(if ($hrData) { $hrData.supervisorOtherText } else { $null }))
 $supervisorAlias    = Get-FirstNonEmptyString @($payload.supervisorAlias, $(if ($hrData) { $hrData.supervisorAlias } else { $null }))
 $supervisorEmail    = Get-FirstNonEmptyString @($payload.supervisorEmail, $(if ($hrData) { $hrData.supervisorEmail } else { $null }))
 
+$provideComputer    = Get-FirstNonEmptyString @($payload.provideComputer, $(if ($hrData) { $hrData.provideComputer } else { $null }), 'Yes')
+$isNoComputer       = ($provideComputer.Trim() -ieq 'No')
+
 $excludeFromKb4     = $false
 if ($null -ne $payload.excludeFromKnowBe4) { $excludeFromKb4 = [bool]$payload.excludeFromKnowBe4 }
 elseif ($hrData -and $null -ne $hrData.excludeFromKnowBe4) { $excludeFromKb4 = [bool]$hrData.excludeFromKnowBe4 }
+if ($isNoComputer) { $excludeFromKb4 = $true }
 
 $rawLicenseBundle   = Get-FirstNonEmptyString @($payload.licenseBundle, $(if ($itData) { $itData.licenseBundle } else { $null }), 'StandardAndPhone')
 $licenseBundle      = Resolve-NormalizedLicenseBundle -RawBundle $rawLicenseBundle
 $licenseLabel       = Get-LicenseBundleDisplayLabel -NormalizedBundle $licenseBundle
+$isCloudOnly        = ($isNoComputer -or ($licenseBundle -eq 'BusinessBasic'))
 
 $forceDqLicense     = $false
 if ($null -ne $payload.forceDqLicensePurchase) { $forceDqLicense = [bool]$payload.forceDqLicensePurchase }
@@ -675,19 +698,14 @@ $tempPassword       = Get-FirstNonEmptyString @($payload.tempPassword, $(if ($it
 $addToNoMfaGroup    = $true
 if ($null -ne $payload.addToNoMfaGroup) { $addToNoMfaGroup = [bool]$payload.addToNoMfaGroup }
 elseif ($itData -and $null -ne $itData.addToNoMfaGroup) { $addToNoMfaGroup = [bool]$itData.addToNoMfaGroup }
+if ($isCloudOnly) { $addToNoMfaGroup = $false }
 
 $mobileDevices = @()
 if ($null -ne $payload.mobileDevices) { $mobileDevices = @($payload.mobileDevices) }
 elseif ($itData -and $null -ne $itData.mobileDevices) { $mobileDevices = @($itData.mobileDevices) }
 
+# Signature Cell Phone ONLY (writes to AD/Entra MobilePhone -> CodeTwo {Mobile} signature line)
 $mobilePhone = Get-FirstNonEmptyString @($payload.cellPhone, $(if ($itData) { $itData.cellPhone } else { $null }))
-if ([string]::IsNullOrWhiteSpace($mobilePhone) -and $mobileDevices.Count -gt 0) {
-    $phoneAsset = $mobileDevices | Where-Object { $_ -and [string]$_.deviceType -eq 'Phone' -and -not [string]::IsNullOrWhiteSpace([string]$_.phoneNumber) } | Select-Object -First 1
-    if (-not $phoneAsset) {
-        $phoneAsset = $mobileDevices | Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace([string]$_.phoneNumber) } | Select-Object -First 1
-    }
-    if ($phoneAsset) { $mobilePhone = ([string]$phoneAsset.phoneNumber).Trim() }
-}
 
 $m365Groups = New-Object 'System.Collections.Generic.List[string]'
 $rawM365 = if ($null -ne $payload.m365Groups) { @($payload.m365Groups) } elseif ($null -ne $payload.m365GroupsFinal) { @($payload.m365GroupsFinal) } elseif ($hrData -and $null -ne $hrData.m365Groups) { @($hrData.m365Groups) } else { @() }
@@ -928,8 +946,9 @@ try {
     # ==========================================================================
     #  STEP 1: Account Creation (Skipped on -ResumeAfterLicense)
     # ==========================================================================
-    $targetAccountSummary = if ($licenseBundle -eq 'BusinessBasic') {
-        'Entra ID Cloud-Only Account'
+    $targetAccountSummary = if ($isCloudOnly) {
+        if ($isNoComputer) { 'Entra ID Cloud-Only Account (No KEITH Computer / No AD / No Duo)' }
+        else { 'Entra ID Cloud-Only Account' }
     } elseif ($excludeFromKb4) {
         $script:Kb4ExclusionUsersOu
     } else {
@@ -946,7 +965,7 @@ try {
     else {
         Set-StepState -Key 'account' -Status 'running' -Detail "Provisioning $targetAccountSummary" -CurrentStage 'Step 1: Creating user account'
 
-        if ($licenseBundle -ne 'BusinessBasic') {
+        if (-not $isCloudOnly) {
             Import-Module ActiveDirectory -ErrorAction Stop
             $targetOu = if ($excludeFromKb4) { $script:Kb4ExclusionUsersOu } else { $script:StandardUsersOu }
             $managerDn = Resolve-AdManagerDn -SupervisorEmail $supervisorEmail -SupervisorAlias $supervisorAlias -SupervisorName $supervisorName
@@ -986,6 +1005,22 @@ try {
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title))              { $newParams['Title']       = $title }
                 if (-not [string]::IsNullOrWhiteSpace($department))         { $newParams['Department']  = $department }
+                # Canonical AD Office normalization for CodeTwo & Teams E911
+                if (-not [string]::IsNullOrWhiteSpace($office)) {
+                    $office = switch ($office.Trim().ToLower()) {
+                        'corporate office' { 'Pompano Beach' }
+                        'pompano'          { 'Pompano Beach' }
+                        'pompano beach'    { 'Pompano Beach' }
+                        'west palm'        { 'West Palm Beach' }
+                        'west palm beach'  { 'West Palm Beach' }
+                        'port st. lucie'   { 'Port Saint Lucie' }
+                        'port saint lucie' { 'Port Saint Lucie' }
+                        'miami'            { 'Miami' }
+                        'orlando'          { 'Orlando' }
+                        'remote'           { 'Remote' }
+                        default            { $office.Trim() }
+                    }
+                }
                 if (-not [string]::IsNullOrWhiteSpace($office))             { $newParams['Office']      = $office }
                 if (-not [string]::IsNullOrWhiteSpace($managerDn))          { $newParams['Manager']     = $managerDn }
                 if (-not [string]::IsNullOrWhiteSpace($certificationsLine)) { $newParams['Fax']         = $certificationsLine }
@@ -993,6 +1028,15 @@ try {
 
                 New-ADUser @newParams
                 Add-ProvisionLog "[Step 1] Created on-prem AD user '$alias' ($assignedEmail) in $targetOu (PasswordNeverExpires=True, CannotChangePassword=True)."
+                if (Test-Path -LiteralPath "C:\PS\Keith-CredentialVault.ps1") {
+                    try {
+                        . "C:\PS\Keith-CredentialVault.ps1"
+                        Save-KeithVaultPassword -Alias $alias -SamAccountName $alias -PlainPassword $tempPassword -UpdatedBy "OnboardingEngine" -Source "OnboardingAutoVault" | Out-Null
+                        Add-ProvisionLog "[Step 1] Encrypted & vaulted initial password in DPAPI store for future Temp Leave restore."
+                    } catch {
+                        Add-ProvisionLog "[Step 1] Vault auto-save warning (non-fatal): $($_.Exception.Message)"
+                    }
+                }
             }
             else {
                 $setParams = @{
@@ -1010,6 +1054,22 @@ try {
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title))              { $setParams['Title']       = $title }
                 if (-not [string]::IsNullOrWhiteSpace($department))         { $setParams['Department']  = $department }
+                # Canonical AD Office normalization for CodeTwo & Teams E911
+                if (-not [string]::IsNullOrWhiteSpace($office)) {
+                    $office = switch ($office.Trim().ToLower()) {
+                        'corporate office' { 'Pompano Beach' }
+                        'pompano'          { 'Pompano Beach' }
+                        'pompano beach'    { 'Pompano Beach' }
+                        'west palm'        { 'West Palm Beach' }
+                        'west palm beach'  { 'West Palm Beach' }
+                        'port st. lucie'   { 'Port Saint Lucie' }
+                        'port saint lucie' { 'Port Saint Lucie' }
+                        'miami'            { 'Miami' }
+                        'orlando'          { 'Orlando' }
+                        'remote'           { 'Remote' }
+                        default            { $office.Trim() }
+                    }
+                }
                 if (-not [string]::IsNullOrWhiteSpace($office))             { $setParams['Office']      = $office }
                 if (-not [string]::IsNullOrWhiteSpace($managerDn))          { $setParams['Manager']     = $managerDn }
                 if (-not [string]::IsNullOrWhiteSpace($certificationsLine)) { $setParams['Fax']         = $certificationsLine }
@@ -1066,8 +1126,9 @@ try {
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title))       { $newMgParams['JobTitle']       = $title }
                 if (-not [string]::IsNullOrWhiteSpace($department))  { $newMgParams['Department']     = $department }
-                if (-not [string]::IsNullOrWhiteSpace($office))      { $newMgParams['OfficeLocation'] = $office }
-                if (-not [string]::IsNullOrWhiteSpace($mobilePhone)) { $newMgParams['MobilePhone']    = $mobilePhone }
+                if (-not [string]::IsNullOrWhiteSpace($office))             { $newMgParams['OfficeLocation'] = $office }
+                if (-not [string]::IsNullOrWhiteSpace($mobilePhone))        { $newMgParams['MobilePhone']    = $mobilePhone }
+                if (-not [string]::IsNullOrWhiteSpace($certificationsLine)) { $newMgParams['FaxNumber']      = $certificationsLine }
 
                 $createdCloud = New-MgUser @newMgParams
                 Add-ProvisionLog "[Step 1] Created Cloud-Only Entra ID user '$assignedEmail' (Id=$($createdCloud.Id), UsageLocation=US, PasswordPolicies=DisablePasswordExpiration)."
@@ -1082,8 +1143,9 @@ try {
                 }
                 if (-not [string]::IsNullOrWhiteSpace($title))       { $updParams['JobTitle']       = $title }
                 if (-not [string]::IsNullOrWhiteSpace($department))  { $updParams['Department']     = $department }
-                if (-not [string]::IsNullOrWhiteSpace($office))      { $updParams['OfficeLocation'] = $office }
-                if (-not [string]::IsNullOrWhiteSpace($mobilePhone)) { $updParams['MobilePhone']    = $mobilePhone }
+                if (-not [string]::IsNullOrWhiteSpace($office))             { $updParams['OfficeLocation'] = $office }
+                if (-not [string]::IsNullOrWhiteSpace($mobilePhone))        { $updParams['MobilePhone']    = $mobilePhone }
+                if (-not [string]::IsNullOrWhiteSpace($certificationsLine)) { $updParams['FaxNumber']      = $certificationsLine }
                 Update-MgUser @updParams
                 Add-ProvisionLog "[Step 1] Updated existing Cloud-Only Entra ID user '$assignedEmail' (Id=$($existingCloud.Id))."
             }
@@ -1104,7 +1166,8 @@ try {
                 }
             }
 
-            Set-StepState -Key 'account' -Status 'completed' -Detail "Cloud-Only Entra user '$assignedEmail' created (BusinessBasic)."
+            $cloudDetailReason = if ($isNoComputer) { "No KEITH Computer - Cloud-Only M365 ($licenseBundle), No AD/Duo, KB4 Excluded" } else { $licenseBundle }
+            Set-StepState -Key 'account' -Status 'completed' -Detail "Cloud-Only Entra user '$assignedEmail' created ($cloudDetailReason)."
         }
     }
 
@@ -1128,7 +1191,7 @@ try {
             throw "Entra ID user '$assignedEmail' was not found after $maxSyncAttempts polling attempts."
         }
 
-        if (($attempt -eq 5 -or $attempt -eq 10) -and ($licenseBundle -ne 'BusinessBasic')) {
+        if (($attempt -eq 5 -or $attempt -eq 10) -and (-not $isCloudOnly)) {
             Invoke-KeithSafeDeltaSync -ContextLabel "Step 2 (attempt $attempt/$maxSyncAttempts)"
         }
 
@@ -1147,7 +1210,7 @@ try {
     }
 
     # No MFA staging group membership
-    $noMfaSummary = 'Not requested'
+    $noMfaSummary = if ($isNoComputer) { 'Skipped (No KEITH computer - workstation staging not required)' } elseif ($isCloudOnly) { 'Skipped (Cloud-Only M365 user)' } else { 'Not requested' }
     if ($addToNoMfaGroup) {
         if (Test-IsProtectedNoMfaNonHuman -EmailOrUpn $assignedEmail -Alias $alias -DisplayName $employeeName -UserId $mgUser.Id) {
             $noMfaSummary = 'Blocked by non-human guardrail'
@@ -1534,16 +1597,22 @@ try {
 
     $grpOkCount = 0
     $grpWarnCount = 0
+    $dqGroupStepStatus = 'skipped'
+    $dqGroupStepDetail = 'No M365 Groups, DLs, or Shared Mailboxes requested.'
+    $keithEngageStatus = 'SkippedNoLicense'
+    $keithEngageDetail = 'Skipped (No M365 license assigned)'
 
     if (-not $exoConnected) {
         if ($m365Groups.Count -gt 0 -or $distributionLists.Count -gt 0 -or $sharedMailboxes.Count -gt 0) {
             $script:HasWarnings = $true
             $grpWarnCount++
             Add-ProvisionLog '[Step 6] WARNING: Exchange Online not connected; could not apply groups/DLs/shared mailboxes.'
-            Set-StepState -Key 'groups' -Status 'warning' -Detail 'Skipped: Exchange Online connection unavailable.'
+            $dqGroupStepStatus = 'warning'
+            $dqGroupStepDetail = 'Skipped: Exchange Online connection unavailable.'
         }
         else {
-            Set-StepState -Key 'groups' -Status 'skipped' -Detail 'No groups, DLs, or shared mailboxes requested.'
+            $dqGroupStepStatus = 'skipped'
+            $dqGroupStepDetail = 'No groups, DLs, or shared mailboxes requested.'
         }
     }
     else {
@@ -1651,15 +1720,141 @@ try {
         }
 
         if ($m365Groups.Count -eq 0 -and $distributionLists.Count -eq 0 -and $sharedMailboxes.Count -eq 0) {
-            Set-StepState -Key 'groups' -Status 'skipped' -Detail 'No M365 Groups, DLs, or Shared Mailboxes requested.'
+            $dqGroupStepStatus = 'skipped'
+            $dqGroupStepDetail = 'No M365 Groups, DLs, or Shared Mailboxes requested.'
         }
         elseif ($grpWarnCount -gt 0) {
-            Set-StepState -Key 'groups' -Status 'warning' -Detail "Applied $grpOkCount membership/permission item(s) with $grpWarnCount warning(s)."
+            $dqGroupStepStatus = 'warning'
+            $dqGroupStepDetail = "Applied $grpOkCount membership/permission item(s) with $grpWarnCount warning(s)."
         }
         else {
-            Set-StepState -Key 'groups' -Status 'completed' -Detail "Applied $grpOkCount group/DL/shared mailbox assignment(s)."
+            $dqGroupStepStatus = 'completed'
+            $dqGroupStepDetail = "Applied $grpOkCount group/DL/shared mailbox assignment(s)."
         }
     }
+
+    # 6d. KEITH Engage Community ("The KEITH Team") - Automatic for Licensed Hires (KEITH-Only, NEVER DQ)
+    if ($alias -match '(?i)vehicle') {
+        $keithEngageStatus = 'SkippedServiceAccount'
+        $keithEngageDetail = 'Skipped (Non-human/vehicle account)'
+        Add-ProvisionLog "[Step 6d] [KEITH-Only] Skipped KEITH Engage ('$($script:KeithEngageGroupName)') for vehicle alias '$alias'."
+    }
+    else {
+        $hasActiveM365License = $false
+        if ($mgConnected -and $mgUser -and $mgUser.Id) {
+            try {
+                $licCheck = @(Get-MgUserLicenseDetail -UserId $mgUser.Id -ErrorAction SilentlyContinue)
+                if ($licCheck.Count -gt 0) { $hasActiveM365License = $true }
+            } catch {}
+        }
+        if (-not $hasActiveM365License -and $verifiedSkuNames -and $verifiedSkuNames.Count -gt 0) {
+            $hasActiveM365License = $true
+        }
+
+        if (-not $hasActiveM365License) {
+            $keithEngageStatus = 'SkippedNoLicense'
+            $keithEngageDetail = 'Skipped (No M365 license assigned)'
+            Add-ProvisionLog "[Step 6d] [KEITH-Only] Skipped KEITH Engage ('$($script:KeithEngageGroupName)') because '$assignedEmail' has no M365 license."
+        }
+        else {
+            try {
+                $addedVia = ''
+                $alreadyInEngage = $false
+                if ($mgConnected -and $mgUser -and $mgUser.Id) {
+                    try {
+                        New-MgGroupMember -GroupId $script:KeithEngageGroupId -DirectoryObjectId $mgUser.Id -ErrorAction Stop
+                        $addedVia = 'Microsoft Graph'
+                    }
+                    catch {
+                        if ($_.Exception.Message -match '(?i)already exist|already a member') {
+                            $alreadyInEngage = $true
+                            $addedVia = 'Microsoft Graph'
+                        }
+                        elseif ($exoConnected) {
+                            Add-UnifiedGroupLinks -Identity $script:KeithEngageGroupMail -LinkType Members -Links $assignedEmail -ErrorAction Stop
+                            $addedVia = 'Exchange Online'
+                        }
+                        else {
+                            throw
+                        }
+                    }
+                }
+                elseif ($exoConnected) {
+                    try {
+                        Add-UnifiedGroupLinks -Identity $script:KeithEngageGroupMail -LinkType Members -Links $assignedEmail -ErrorAction Stop
+                        $addedVia = 'Exchange Online'
+                    }
+                    catch {
+                        if ($_.Exception.Message -match '(?i)already exist|already a member') {
+                            $alreadyInEngage = $true
+                            $addedVia = 'Exchange Online'
+                        }
+                        else { throw }
+                    }
+                }
+                else {
+                    throw 'Neither Microsoft Graph nor Exchange Online is connected.'
+                }
+
+                # Read-back membership verification
+                $engageVerified = $false
+                if ($mgConnected -and $mgUser -and $mgUser.Id) {
+                    for ($vTry = 1; $vTry -le 3; $vTry++) {
+                        try {
+                            $chkBody = (@{ groupIds = @($script:KeithEngageGroupId) } | ConvertTo-Json -Compress)
+                            $chkRes  = Invoke-MgGraphRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/users/$($mgUser.Id)/checkMemberGroups" -Body $chkBody -ContentType 'application/json' -ErrorAction Stop
+                            if ($chkRes -and $chkRes.value -contains $script:KeithEngageGroupId) {
+                                $engageVerified = $true
+                                break
+                            }
+                        }
+                        catch {
+                            try {
+                                $mOf = @(Get-MgUserMemberOf -UserId $mgUser.Id -All -ErrorAction SilentlyContinue)
+                                if ($mOf.Id -contains $script:KeithEngageGroupId) {
+                                    $engageVerified = $true
+                                    break
+                                }
+                            } catch {}
+                        }
+                        if ($vTry -lt 3) { Start-Sleep -Seconds 2 }
+                    }
+                }
+
+                if ($alreadyInEngage) {
+                    $keithEngageStatus = 'AlreadyMember'
+                    $keithEngageDetail = if ($engageVerified) { 'Already a Member - Verified ("The KEITH Team")' } else { 'Already a Member ("The KEITH Team")' }
+                    Add-ProvisionLog "[Step 6d] [KEITH-Only] '$assignedEmail' is already a member of KEITH Engage ('$($script:KeithEngageGroupName)' | Verified=$engageVerified)."
+                }
+                else {
+                    $keithEngageStatus = 'Added'
+                    $keithEngageDetail = if ($engageVerified) { 'Added & Verified ("The KEITH Team")' } else { 'Added ("The KEITH Team" - sync propagating)' }
+                    Add-ProvisionLog "[Step 6d] [KEITH-Only] Added '$assignedEmail' to KEITH Engage ('$($script:KeithEngageGroupName)') via $addedVia (Verified=$engageVerified)."
+                }
+            }
+            catch {
+                $script:HasWarnings = $true
+                $keithEngageStatus = 'Warning'
+                $keithEngageDetail = "Warning adding to The KEITH Team: $($_.Exception.Message)"
+                Add-ProvisionLog "[Step 6d] [KEITH-Only] WARNING adding '$assignedEmail' to KEITH Engage ('$($script:KeithEngageGroupName)'): $($_.Exception.Message)"
+            }
+        }
+    }
+
+    # Update live portal Step 6 indicator (includes KEITH Engage for KEITH IT visibility)
+    $portalGroupStatus = if ($dqGroupStepStatus -eq 'warning' -or $keithEngageStatus -eq 'Warning') {
+        'warning'
+    } elseif ($dqGroupStepStatus -eq 'completed' -or $keithEngageStatus -in @('Added', 'AlreadyMember')) {
+        'completed'
+    } else {
+        $dqGroupStepStatus
+    }
+    $portalGroupDetail = if ($dqGroupStepStatus -eq 'skipped' -and $keithEngageStatus -in @('Added', 'AlreadyMember', 'Warning')) {
+        "KEITH Engage: $keithEngageDetail"
+    } else {
+        "$dqGroupStepDetail | KEITH Engage: $keithEngageDetail"
+    }
+    Set-StepState -Key 'groups' -Status $portalGroupStatus -Detail $portalGroupDetail
 
     # ==========================================================================
     #  STEP 7: Finalize, Audit Log, DQ Completion Email & Cache Refresh
@@ -1683,6 +1878,7 @@ Office / Start     : $office / $startDate
 License Bundle     : $licenseBundle ($licenseLabel)
 Teams Phone        : $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'None' })
 M365 Groups        : $(if ($m365Groups.Count -gt 0) { $m365Groups -join ', ' } else { 'None' })
+KEITH Engage       : $keithEngageDetail (KEITH-Only)
 Distribution Lists : $(if ($distributionLists.Count -gt 0) { $distributionLists -join ', ' } else { 'None' })
 Shared Mailboxes   : $(if ($sharedMailboxes.Count -gt 0) { $sharedMailboxes -join ', ' } else { 'None' })
 Step Outcomes      :
@@ -1702,11 +1898,27 @@ $stepSummaryLines
     $finalStatePreview = if ($script:HasWarnings) { 'CompletedWithWarnings' } else { 'Completed' }
     $dqSent = $false
     try {
+        $dqSteps = @(
+            foreach ($st in ($script:JobState.steps | Where-Object { $_.key -ne 'finalize' })) {
+                if ($st.key -eq 'groups') {
+                    [pscustomobject]@{
+                        key       = $st.key
+                        label     = $st.label
+                        status    = $dqGroupStepStatus
+                        detail    = $dqGroupStepDetail
+                        updatedAt = $st.updatedAt
+                    }
+                }
+                else {
+                    $st
+                }
+            }
+        )
         $finalDqHtml = Add-VerifiedOutputToDqHtml `
             -BaseHtml $dqEmailHtml `
             -HandoffId $handoffId `
             -FinalState $finalStatePreview `
-            -Steps @($script:JobState.steps | Where-Object { $_.key -ne 'finalize' })
+            -Steps $dqSteps
 
         Send-KeithProvisioningGraphMail `
             -ToAddresses @($script:DqRecipientEmail) `
@@ -1761,6 +1973,8 @@ $stepSummaryLines
         completedAt        = $completedIso
         updatedAt          = $completedIso
         dqEmailSent        = $dqSent
+        keithEngageStatus  = $keithEngageStatus
+        keithEngageDetail  = $keithEngageDetail
         executionLog       = @($script:LogBuffer.ToArray())
     }
 
