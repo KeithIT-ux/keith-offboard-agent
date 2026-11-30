@@ -415,6 +415,8 @@ export interface PortalSubmissionRecord {
   status: OnboardingSubmissionStatus | 'Completed' | 'Scheduled' | 'Failed';
   provisioningStatus?: ProvisioningJobState;
   dqEmailSent?: boolean;
+  keithEngageStatus?: 'Added' | 'AlreadyMember' | 'SkippedNoLicense' | 'SkippedServiceAccount' | 'Warning' | string;
+  keithEngageDetail?: string;
   employeeName: string;
   proposedEmail?: string;
   assignedEmail: string;

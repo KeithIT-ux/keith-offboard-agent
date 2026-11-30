@@ -916,6 +916,31 @@ export default function SubmissionHistoryView({
                         <p className="mt-0.5 text-gray-700">
                           <strong>Distribution Lists:</strong> {drawerRec.hrData.distributionLists.join(', ') || 'None'}
                         </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-bold text-[#4C4256]">
+                            KEITH Engage (The KEITH Team · Internal IT):
+                          </span>
+                          <span
+                            data-testid="drawer-keith-engage-status"
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              drawerRec.keithEngageStatus === 'Added' ||
+                              drawerRec.keithEngageStatus === 'AlreadyMember'
+                                ? 'bg-[#327864]/15 text-[#327864] ring-1 ring-[#327864]/30'
+                                : drawerRec.keithEngageStatus === 'Warning'
+                                  ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-300'
+                                  : 'bg-gray-100 text-gray-600'
+                            }`}
+                          >
+                            {drawerRec.keithEngageDetail ||
+                              (drawerRec.keithEngageStatus === 'Added'
+                                ? 'Added & Verified ("The KEITH Team")'
+                                : drawerRec.keithEngageStatus === 'AlreadyMember'
+                                  ? 'Already a Member - Verified ("The KEITH Team")'
+                                  : drawerRec.keithEngageStatus === 'SkippedNoLicense'
+                                    ? 'Skipped (No M365 License)'
+                                    : 'Not recorded (pre-automation hire)')}
+                          </span>
+                        </div>
                       </div>
                     </div>
 
