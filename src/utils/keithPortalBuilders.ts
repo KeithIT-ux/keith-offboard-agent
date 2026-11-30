@@ -941,6 +941,9 @@ export function buildDqOnboardingEmailHtml(
   const certs = formatCertificationLine(hr);
   const locationText = resolveEffectiveLocation(hr);
   const needsDqLicense = it.licenseOutOfStock || it.forceDqLicensePurchase;
+  const isNoComputer = hr.provideComputer === 'No';
+  const isCloudOnly = isNoComputer || it.licenseBundle === 'BusinessBasic';
+  const effectiveExcludeKb4 = isNoComputer || hr.excludeFromKnowBe4;
   const bundleLabel =
     it.licenseBundle === 'StandardAndPhone'
       ? 'Microsoft 365 Business Standard + Microsoft Teams Phone Standard'
@@ -1021,13 +1024,19 @@ export function buildDqOnboardingEmailHtml(
                     : `<li style="margin-bottom:6px;"><strong>M365 Licensing Verified:</strong> ${escapeHtml(bundleLabel)} already assigned from available inventory. No license purchase required.</li>`
                 }
                 ${
-                  hr.excludeFromKnowBe4
-                    ? `<li style="margin-bottom:6px;"><strong>KnowBe4 Security Training:</strong> <strong>EXCLUDED</strong> — Placed in <code>OU=KB4 Exclusions</code>. Do not enroll in KnowBe4 campaigns.</li>`
+                  effectiveExcludeKb4
+                    ? isCloudOnly
+                      ? `<li style="margin-bottom:6px;"><strong>KnowBe4 Security Training:</strong> <strong>EXCLUDED</strong> &mdash; Cloud-only M365 user (no KEITH computer provided). Do not enroll in KnowBe4 campaigns.</li>`
+                      : `<li style="margin-bottom:6px;"><strong>KnowBe4 Security Training:</strong> <strong>EXCLUDED</strong> &mdash; Placed in <code>OU=KB4 Exclusions</code>. Do not enroll in KnowBe4 campaigns.</li>`
                     : `<li style="margin-bottom:6px;"><strong>KnowBe4 Security Training:</strong> Enroll <strong>${escapeHtml(it.email)}</strong> under department <strong>${escapeHtml(hr.department)}</strong>.</li>`
                 }
                 <li style="margin-bottom:6px;"><strong>INKY Email Protection:</strong> Verify INKY protection profile &amp; external mail banners are active for <strong>${escapeHtml(it.email)}</strong>.</li>
                 <li style="margin-bottom:6px;"><strong>Kaseya / Spanning M365 Cloud Backup:</strong> Activate Exchange/OneDrive backup seat for <strong>${escapeHtml(it.email)}</strong>.</li>
-                <li><strong>Duo MFA:</strong> Confirm Duo enrollment synced from on-prem <code>DUO Users</code> AD security group.</li>
+                ${
+                  isCloudOnly
+                    ? `<li><strong>Duo MFA:</strong> <strong>Not Required</strong> &mdash; Cloud-only M365 user (no KEITH computer or on-prem Windows AD account; do not enroll in Duo).</li>`
+                    : `<li><strong>Duo MFA:</strong> Confirm Duo enrollment synced from on-prem <code>DUO Users</code> AD security group.</li>`
+                }
               </ul>
             </td>
           </tr>
@@ -1041,11 +1050,19 @@ export function buildDqOnboardingEmailHtml(
                 Section 2 — Completed Automatically by KEITH IT
               </div>
               <ul style="margin:0;padding-left:18px;color:#1f1b24;">
-                <li style="margin-bottom:5px;"><strong>Active Directory &amp; Entra Connect:</strong> Created user in <code>${escapeHtml(it.targetOu)}</code>, added to <code>DUO Users</code>, ran hybrid Entra ID sync${it.aliasFallbackUsed ? ' (Rule 2 collision fallback applied)' : ''}.</li>
+                ${
+                  isCloudOnly
+                    ? `<li style="margin-bottom:5px;"><strong>Entra ID (Cloud-Only M365):</strong> Created cloud-only Microsoft 365 account directly in Entra ID (no Windows AD account, no <code>DUO Users</code> group)${it.aliasFallbackUsed ? ' (Rule 2 collision fallback applied)' : ''}.</li>`
+                    : `<li style="margin-bottom:5px;"><strong>Active Directory &amp; Entra Connect:</strong> Created user in <code>${escapeHtml(it.targetOu)}</code>, added to <code>DUO Users</code>, ran hybrid Entra ID sync${it.aliasFallbackUsed ? ' (Rule 2 collision fallback applied)' : ''}.</li>`
+                }
                 <li style="margin-bottom:5px;"><strong>M365 Groups (${m365Final.length}):</strong> ${formatListOrNone(m365Final)}</li>
                 <li style="margin-bottom:5px;"><strong>Distribution Lists (${hr.distributionLists.length}):</strong> ${formatListOrNone(hr.distributionLists)}</li>
                 <li style="margin-bottom:5px;"><strong>Teams Voice Routing:</strong> ${it.teamsPhoneNumber ? `Assigned Operator Connect line <strong>${escapeHtml(it.teamsPhoneNumber)}</strong>` : 'No Teams Phone number requested for this tier.'}</li>
-                <li><strong>No MFA PC Setup Staging:</strong> Temporarily staged in Entra group <code>No MFA</code> (<code>${KEITH_NO_MFA_GROUP_ID}</code>) until Internal IT completes workstation setup.</li>
+                ${
+                  isCloudOnly || !it.addToNoMfaGroup
+                    ? `<li><strong>No MFA PC Setup Staging:</strong> Skipped (no KEITH computer workstation setup required).</li>`
+                    : `<li><strong>No MFA PC Setup Staging:</strong> Temporarily staged in Entra group <code>No MFA</code> (<code>${KEITH_NO_MFA_GROUP_ID}</code>) until Internal IT completes workstation setup.</li>`
+                }
               </ul>
             </td>
           </tr>

@@ -1420,7 +1420,24 @@ export default function HrNewHireWizard({
                       <button
                         key={opt}
                         type="button"
-                        onClick={() => setForm((p) => ({ ...p, provideComputer: opt }))}
+                        onClick={() =>
+                          setForm((p) =>
+                            opt === 'No'
+                              ? {
+                                  ...p,
+                                  provideComputer: 'No',
+                                  provideComputerOtherText: '',
+                                  provideRemoteWorkstation: 'No',
+                                  provideRemoteWorkstationOtherText: '',
+                                  excludeFromKnowBe4: true,
+                                }
+                              : {
+                                  ...p,
+                                  provideComputer: opt,
+                                  excludeFromKnowBe4: p.provideComputer === 'No' ? false : p.excludeFromKnowBe4,
+                                },
+                          )
+                        }
                         className={`rounded-lg px-4 py-2 text-xs font-semibold transition ${
                           form.provideComputer === opt ? 'bg-[#327864] text-white shadow-sm' : 'text-gray-600 hover:text-[#4C4256]'
                         }`}
@@ -1429,6 +1446,11 @@ export default function HrNewHireWizard({
                       </button>
                     ))}
                   </div>
+                  {form.provideComputer === 'No' && (
+                    <p className="mt-2 rounded-lg border border-[#327864]/30 bg-[#327864]/10 px-2.5 py-1.5 text-[11px] font-medium text-[#1f1b24]">
+                      <strong className="text-[#327864]">Cloud-Only M365 Mode:</strong> Mobile/web user — no Windows AD account, no Duo MFA, Remote Workstation locked to No, and auto-excluded from KnowBe4.
+                    </p>
+                  )}
                   {form.provideComputer === 'Other' && (
                     <input
                       type="text"
@@ -1442,22 +1464,28 @@ export default function HrNewHireWizard({
 
                 <div>
                   <label className="mb-2 block text-xs font-semibold uppercase tracking-wide text-[#4C4256]">
-                    Will KEITH Provide a Remote Workstation?
+                    Will KEITH Provide a Remote Workstation? <span className="font-normal normal-case text-gray-400">(Dock / Monitors)</span>
                   </label>
-                  <div className="inline-flex rounded-xl bg-gray-100 p-1">
+                  <div className={`inline-flex rounded-xl bg-gray-100 p-1 ${form.provideComputer === 'No' ? 'opacity-60' : ''}`}>
                     {HARDWARE_PROVIDE_OPTIONS.map((opt) => (
                       <button
                         key={opt}
                         type="button"
+                        disabled={form.provideComputer === 'No'}
                         onClick={() => setForm((p) => ({ ...p, provideRemoteWorkstation: opt }))}
                         className={`rounded-lg px-4 py-2 text-xs font-semibold transition ${
                           form.provideRemoteWorkstation === opt ? 'bg-[#327864] text-white shadow-sm' : 'text-gray-600 hover:text-[#4C4256]'
-                        }`}
+                        } ${form.provideComputer === 'No' ? 'cursor-not-allowed' : ''}`}
                       >
                         {opt}
                       </button>
                     ))}
                   </div>
+                  {form.provideComputer === 'No' && (
+                    <p className="mt-1.5 text-[11px] text-gray-500">
+                      Locked to <strong>No</strong> because no KEITH computer is being provided.
+                    </p>
+                  )}
                   {form.provideRemoteWorkstation === 'Other' && (
                     <input
                       type="text"
@@ -1675,16 +1703,22 @@ export default function HrNewHireWizard({
 
               {/* Security Awareness Training */}
               <div className="rounded-xl border border-gray-200 bg-[#F8FAFC] p-4">
-                <label className="flex cursor-pointer items-center gap-3 text-sm font-semibold text-[#4C4256]">
+                <label className={`flex items-center gap-3 text-sm font-semibold text-[#4C4256] ${form.provideComputer === 'No' ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                   <input
                     type="checkbox"
-                    checked={form.excludeFromKnowBe4}
+                    checked={form.provideComputer === 'No' ? true : form.excludeFromKnowBe4}
+                    disabled={form.provideComputer === 'No'}
                     onChange={(e) => setForm((p) => ({ ...p, excludeFromKnowBe4: e.target.checked }))}
                     className="h-4 w-4 rounded border-gray-300 accent-[#327864]"
                   />
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <ShieldCheck className="h-4 w-4 text-[#327864]" />
                     Exclude from KnowBe4 Security Training
+                    {form.provideComputer === 'No' && (
+                      <span className="rounded-full bg-[#327864]/15 px-2.5 py-0.5 text-[11px] font-bold text-[#327864]">
+                        Auto-excluded (No KEITH computer)
+                      </span>
+                    )}
                   </span>
                 </label>
               </div>

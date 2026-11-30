@@ -1007,12 +1007,25 @@ export default function ItOnboardingWorkspace({
   const licenseOutOfStock = isOptionsLive && bundleAvailable <= 0;
   const needsDqLicensePurchase = licenseOutOfStock || forceDqLicensePurchase;
 
-  const targetOu =
-    licenseBundle === 'BusinessBasic'
-      ? 'Entra ID Cloud Account'
-      : hr.excludeFromKnowBe4
-        ? 'OU=KB4 Exclusions,DC=kaai,DC=local'
-        : 'OU=Users (Sync),DC=kaai,DC=local';
+  const isNoComputer = hr.provideComputer === 'No';
+  const isCloudOnlyUser = isNoComputer || licenseBundle === 'BusinessBasic';
+
+  useEffect(() => {
+    if (hr.provideComputer === 'No' && (!hr.excludeFromKnowBe4 || hr.provideRemoteWorkstation !== 'No')) {
+      setHr((p) => ({
+        ...p,
+        provideRemoteWorkstation: 'No',
+        provideRemoteWorkstationOtherText: '',
+        excludeFromKnowBe4: true,
+      }));
+    }
+  }, [hr.provideComputer, hr.excludeFromKnowBe4, hr.provideRemoteWorkstation]);
+
+  const targetOu = isCloudOnlyUser
+    ? 'Entra ID Cloud-Only Account (No Windows AD)'
+    : hr.excludeFromKnowBe4
+      ? 'OU=KB4 Exclusions,DC=kaai,DC=local'
+      : 'OU=Users (Sync),DC=kaai,DC=local';
 
   const effectiveAlias = aliasResult?.effectiveAlias ?? '';
   const effectiveEmail = aliasResult?.effectiveEmail ?? '';
@@ -1058,7 +1071,7 @@ export default function ItOnboardingWorkspace({
       teamsPhoneNumber: licenseBundle === 'StandardAndPhone' ? normalizedPhone : '',
       cellPhone: cellPhone.trim(),
       targetOu,
-      addToNoMfaGroup: true,
+      addToNoMfaGroup: !isCloudOnlyUser,
       executionMode,
       scheduledTime: executionMode === 'Scheduled' ? scheduledTime : '',
       includeAllSiteStaff,
@@ -1075,6 +1088,7 @@ export default function ItOnboardingWorkspace({
       normalizedPhone,
       cellPhone,
       targetOu,
+      isCloudOnlyUser,
       executionMode,
       scheduledTime,
       includeAllSiteStaff,
@@ -1636,10 +1650,10 @@ export default function ItOnboardingWorkspace({
                     )}
                   </div>
 
-                  {/* 3. Teams Operator Connect Phone & Cell Phone (IT Only) */}
+                  {/* 3. Teams Operator Connect Phone & Signature Cell Phone (IT Only) */}
                   <div className="border-t border-gray-100 pt-4">
                     <span className="mb-2 block text-xs font-bold uppercase tracking-wide text-[#4C4256]">
-                      3. Teams Operator Connect Phone &amp; Cell Phone (IT Only)
+                      3. Teams Operator Connect Phone &amp; Signature Cell Phone (IT Only)
                     </span>
 
                     {licenseBundle === 'StandardAndPhone' ? (
@@ -1692,17 +1706,45 @@ export default function ItOnboardingWorkspace({
                       </p>
                     )}
 
-                    <div className="mt-3 sm:w-64">
-                      <label className="mb-1 flex items-center gap-1 text-[11px] font-semibold uppercase text-gray-500">
-                        <Smartphone className="h-3.5 w-3.5 text-[#327864]" /> Cell Phone (954.xxx.xxxx)
-                      </label>
-                      <input
-                        type="text"
-                        value={cellPhone}
-                        onChange={(e) => setCellPhone(formatCellPhoneDot(e.target.value))}
-                        placeholder="954.555.0192"
-                        className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-xs focus:border-[#327864] focus:outline-none"
-                      />
+                    <div className="mt-3 rounded-xl border border-gray-200 bg-white p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] font-bold uppercase text-[#4C4256]">
+                          <Smartphone className="h-3.5 w-3.5 text-[#327864]" />
+                          Signature Cell Phone — Optional (954.xxx.xxxx)
+                        </label>
+                        <span className="rounded-full bg-[#327864]/12 px-2.5 py-0.5 text-[10.5px] font-bold text-[#327864]">
+                          Syncs to M365 & CodeTwo Signature
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={cellPhone}
+                          onChange={(e) => setCellPhone(formatCellPhoneDot(e.target.value))}
+                          placeholder="Leave blank to omit Mobile line from signature"
+                          className="w-full rounded-lg border border-gray-300 px-3 py-1.5 text-xs focus:border-[#327864] focus:outline-none sm:w-72"
+                        />
+                        {(() => {
+                          const issuedPhone = sanitizedMobileDevices.find(
+                            (d) => d.deviceType === 'Phone' && d.phoneNumber.trim(),
+                          )?.phoneNumber;
+                          const formattedIssued = issuedPhone ? formatCellPhoneDot(issuedPhone) : '';
+                          if (!formattedIssued || formattedIssued === cellPhone.trim()) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => setCellPhone(formattedIssued)}
+                              className="rounded-lg border border-[#327864]/40 bg-[#327864]/10 px-2.5 py-1.5 text-[11px] font-bold text-[#327864] hover:bg-[#327864]/20"
+                            >
+                              Use Issued KEITH Phone ({formattedIssued})
+                            </button>
+                          );
+                        })()}
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-gray-500">
+                        Prints as <strong>Mobile:</strong> on the employee’s CodeTwo email signature (via Entra ID{' '}
+                        <code className="font-mono">MobilePhone</code>). Only enter a KEITH-issued cell or an employee-approved personal cell — leave blank if they do not want a cell number on external emails.
+                      </p>
                     </div>
 
                     {/* Mobile & Cellular Device Assets (IT Inventory) */}
@@ -2004,6 +2046,80 @@ export default function ItOnboardingWorkspace({
                       </div>
                     )}
 
+                    <div className="grid grid-cols-1 gap-3 rounded-xl border border-gray-200 bg-[#F8FAFC] p-3 sm:grid-cols-2">
+                      <div>
+                        <span className="mb-1.5 block text-[11px] font-semibold uppercase text-[#4C4256]">
+                          Will KEITH Provide a Computer?
+                        </span>
+                        <div className="inline-flex rounded-lg bg-white p-0.5 ring-1 ring-gray-200">
+                          {(['Yes', 'No', 'Other'] as const).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() =>
+                                setHr((p) =>
+                                  opt === 'No'
+                                    ? {
+                                        ...p,
+                                        provideComputer: 'No',
+                                        provideComputerOtherText: '',
+                                        provideRemoteWorkstation: 'No',
+                                        provideRemoteWorkstationOtherText: '',
+                                        excludeFromKnowBe4: true,
+                                      }
+                                    : {
+                                        ...p,
+                                        provideComputer: opt,
+                                        excludeFromKnowBe4: p.provideComputer === 'No' ? false : p.excludeFromKnowBe4,
+                                      },
+                                )
+                              }
+                              className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                                hr.provideComputer === opt
+                                  ? 'bg-[#327864] text-white shadow-2xs'
+                                  : 'text-gray-600 hover:text-[#4C4256]'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                        {isNoComputer && (
+                          <p className="mt-1.5 text-[11px] font-semibold text-[#327864]">
+                            Cloud-Only M365 Mode: No Windows AD, no Duo MFA, KB4 excluded.
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <span className="mb-1.5 block text-[11px] font-semibold uppercase text-[#4C4256]">
+                          Remote Workstation <span className="font-normal normal-case text-gray-400">(Dock / Monitors)</span>
+                        </span>
+                        <div className={`inline-flex rounded-lg bg-white p-0.5 ring-1 ring-gray-200 ${isNoComputer ? 'opacity-60' : ''}`}>
+                          {(['Yes', 'No', 'Other'] as const).map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              disabled={isNoComputer}
+                              onClick={() => setHr((p) => ({ ...p, provideRemoteWorkstation: opt }))}
+                              className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                                hr.provideRemoteWorkstation === opt
+                                  ? 'bg-[#327864] text-white shadow-2xs'
+                                  : 'text-gray-600 hover:text-[#4C4256]'
+                              } ${isNoComputer ? 'cursor-not-allowed' : ''}`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                        {isNoComputer && (
+                          <p className="mt-1.5 text-[11px] text-gray-500">
+                            Locked to No (requires a KEITH computer).
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
                     {showShippingBox && (
                       <div className="flex items-start gap-2 rounded-xl border-l-4 border-[#536E83] bg-[#536E83]/10 px-3.5 py-2.5 text-xs text-[#1f1b24]">
                         <Truck className="mt-0.5 h-4 w-4 shrink-0 text-[#536E83]" />
@@ -2093,14 +2209,22 @@ export default function ItOnboardingWorkspace({
                       </div>
                     </div>
 
-                    <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#4C4256]">
+                    <label className={`flex items-center gap-2 text-xs font-semibold text-[#4C4256] ${isNoComputer ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                       <input
                         type="checkbox"
-                        checked={hr.excludeFromKnowBe4}
+                        checked={isNoComputer ? true : hr.excludeFromKnowBe4}
+                        disabled={isNoComputer}
                         onChange={(e) => setHr((p) => ({ ...p, excludeFromKnowBe4: e.target.checked }))}
                         className="h-4 w-4 rounded accent-[#327864]"
                       />
-                      Exclude from KnowBe4 (Target OU: <code className="font-mono">{targetOu}</code>)
+                      <span>
+                        Exclude from KnowBe4 (Target: <code className="font-mono">{targetOu}</code>)
+                        {isNoComputer && (
+                          <span className="ml-1.5 rounded-full bg-[#327864]/15 px-2 py-0.5 text-[10.5px] font-bold text-[#327864]">
+                            Auto-excluded (No Computer)
+                          </span>
+                        )}
+                      </span>
                     </label>
                   </div>
 
@@ -2589,7 +2713,7 @@ export default function ItOnboardingWorkspace({
                   <div className="rounded-lg border border-gray-200 bg-white px-3 py-2">
                     <span className="block text-[10px] font-semibold uppercase text-gray-400">AD / Entra Target</span>
                     <span className="block truncate font-semibold text-[#4C4256]">
-                      {hr.excludeFromKnowBe4 ? 'KB4 Exclusions' : 'Users (Sync)'}
+                      {isCloudOnlyUser ? 'Cloud-Only M365 (No AD / No Duo)' : hr.excludeFromKnowBe4 ? 'KB4 Exclusions' : 'Users (Sync)'}
                     </span>
                   </div>
                 </div>
