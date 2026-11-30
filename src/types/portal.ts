@@ -169,7 +169,7 @@ export interface MobileDeviceAsset {
 export const ONBOARD_M365_GROUPS = [
   'Miami Office',
   'Corporate Office',
-  'Corporate Remote',
+  'Corporate Office Remote',
   'West Palm Office',
   'Port Saint Lucie',
   'Orlando Office',

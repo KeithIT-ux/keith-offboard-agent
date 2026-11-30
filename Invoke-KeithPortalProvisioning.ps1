@@ -711,6 +711,7 @@ $m365Groups = New-Object 'System.Collections.Generic.List[string]'
 $rawM365 = if ($null -ne $payload.m365Groups) { @($payload.m365Groups) } elseif ($null -ne $payload.m365GroupsFinal) { @($payload.m365GroupsFinal) } elseif ($hrData -and $null -ne $hrData.m365Groups) { @($hrData.m365Groups) } else { @() }
 foreach ($g in $rawM365) {
     $gs = ([string]$g).Trim()
+    if ($gs -ieq 'Corporate Remote') { $gs = 'Corporate Office Remote' }
     if (-not [string]::IsNullOrWhiteSpace($gs) -and -not ($m365Groups | Where-Object { $_ -ieq $gs })) {
         $m365Groups.Add($gs)
     }
@@ -1150,21 +1151,7 @@ try {
                 Add-ProvisionLog "[Step 1] Updated existing Cloud-Only Entra ID user '$assignedEmail' (Id=$($existingCloud.Id))."
             }
 
-            # Best-effort Entra manager link for cloud-only user
-            if (-not [string]::IsNullOrWhiteSpace($supervisorEmail)) {
-                try {
-                    $supMg = Get-MgUser -UserId $supervisorEmail -ErrorAction Stop
-                    $curMg = Get-MgUser -UserId $assignedEmail -ErrorAction Stop
-                    if ($supMg -and $curMg) {
-                        $mgrBody = @{ '@odata.id' = "https://graph.microsoft.com/v1.0/users/$($supMg.Id)" } | ConvertTo-Json
-                        Invoke-MgGraphRequest -Method PUT -Uri "https://graph.microsoft.com/v1.0/users/$($curMg.Id)/manager/`$ref" -Body $mgrBody -ContentType 'application/json' -ErrorAction Stop | Out-Null
-                        Add-ProvisionLog "[Step 1] Linked Entra manager '$supervisorEmail' for cloud-only user."
-                    }
-                }
-                catch {
-                    Add-ProvisionLog "[Step 1] Note linking cloud manager '$supervisorEmail': $($_.Exception.Message)"
-                }
-            }
+            # Cloud-only Entra manager link runs in Step 2 after $mgUser is confirmed indexed in Entra ID
 
             $cloudDetailReason = if ($isNoComputer) { "No KEITH Computer - Cloud-Only M365 ($licenseBundle), No AD/Duo, KB4 Excluded" } else { $licenseBundle }
             Set-StepState -Key 'account' -Status 'completed' -Detail "Cloud-Only Entra user '$assignedEmail' created ($cloudDetailReason)."
@@ -1207,6 +1194,31 @@ try {
     catch {
         $script:HasWarnings = $true
         Add-ProvisionLog "[Step 2] WARNING updating UsageLocation/PasswordPolicies: $($_.Exception.Message)"
+    }
+
+    # Link Entra manager for Cloud-Only user after $mgUser is confirmed indexed
+    if ($isCloudOnly -and -not $ResumeAfterLicense -and -not [string]::IsNullOrWhiteSpace($supervisorEmail)) {
+        $mgrLinked  = $false
+        $mgrLastErr = ''
+        for ($mTry = 1; $mTry -le 3; $mTry++) {
+            try {
+                $supMg = Get-MgUser -UserId $supervisorEmail -ErrorAction Stop
+                if ($supMg -and $supMg.Id) {
+                    $mgrBody = @{ '@odata.id' = "https://graph.microsoft.com/v1.0/users/$($supMg.Id)" } | ConvertTo-Json
+                    Invoke-MgGraphRequest -Method PUT -Uri "https://graph.microsoft.com/v1.0/users/$($mgUser.Id)/manager/`$ref" -Body $mgrBody -ContentType 'application/json' -ErrorAction Stop | Out-Null
+                    Add-ProvisionLog "[Step 2] Linked Entra manager '$supervisorEmail' for cloud-only user (attempt $mTry/3)."
+                    $mgrLinked = $true
+                    break
+                }
+            }
+            catch {
+                $mgrLastErr = $_.Exception.Message
+                if ($mTry -lt 3) { Start-Sleep -Seconds 5 }
+            }
+        }
+        if (-not $mgrLinked) {
+            Add-ProvisionLog "[Step 2] Note linking cloud manager '$supervisorEmail': $mgrLastErr"
+        }
     }
 
     # No MFA staging group membership

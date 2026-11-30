@@ -174,7 +174,7 @@ export function computeSuggestedHrGroups(location: string, department: string): 
   const locMap: Record<string, string> = {
     Miami: 'Miami Office',
     'Corporate Office': 'Corporate Office',
-    Remote: 'Corporate Remote',
+    Remote: 'Corporate Office Remote',
     'West Palm': 'West Palm Office',
     'Port Saint Lucie': 'Port Saint Lucie',
     Orlando: 'Orlando Office',
