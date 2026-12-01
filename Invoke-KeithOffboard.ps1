@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     KEITH People & Access Portal - Fail-Fast 9-Stage Live Offboarding Engine for KEITH-DC01.
 
@@ -1856,6 +1856,25 @@ $stepSummaryLines
         }
         catch {
             Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Export-KeithOnboardOptions note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+        }
+    }
+
+    # 9f. Sync offboarding to Firebase IT Data Hub (move users -> terminated_users; non-blocking)
+    $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
+    if ($Action -ne 'CancelScheduled' -and (Test-Path -LiteralPath $fbSyncScript -PathType Leaf)) {
+        try {
+            $fbRes = & $fbSyncScript `
+                -Action 'Offboard' `
+                -Email ([string]$TargetEmail) `
+                -DisplayName ([string]$EmployeeDisplayName)
+            if ($fbRes -and $fbRes.logs) {
+                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message ("Firebase IT Data Hub sync: " + ($fbRes.logs -join ' ; '))
+            } else {
+                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Firebase IT Data Hub offboard sync completed for $TargetEmail."
+            }
+        }
+        catch {
+            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Firebase IT Data Hub sync warning (non-blocking): $(ConvertTo-CleanSingleLine $_.Exception.Message)"
         }
     }
 
