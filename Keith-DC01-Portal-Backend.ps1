@@ -4289,6 +4289,78 @@ function Invoke-KeithPortalApiRoute {
             $noteTxt = if ($notes)                { "Notes: $notes" } else { '' }
             $summary = (@($addText, $remText, $appText, $noteTxt) | Where-Object { $_ }) -join ' | '
 
+            $itEmailSent   = $false
+            $teamsNotified = $false
+            if (-not $isDryRun) {
+                $empDisp  = Get-KeithFirstString @($adUser.DisplayName, $body.employeeName, $adUser.SamAccountName)
+                $empMail  = Get-KeithFirstString @($adUser.Mail, $adUser.UserPrincipalName, $targetEmail)
+                $itRecips = @('IT@keithteam.com', 'denglish@keithteam.com', 'amorales@keithteam.com', 'dbrown@keithteam.com')
+                $addHtml  = if ($toAdd.Count -gt 0)    { (($toAdd    | ForEach-Object { [System.Net.WebUtility]::HtmlEncode("$($_.letter) $($_.label) [$($_.adGroup)]") }) -join '<br/>') } else { '<span style="color:#6B7280;">None</span>' }
+                $remHtml  = if ($toRemove.Count -gt 0) { (($toRemove | ForEach-Object { [System.Net.WebUtility]::HtmlEncode("$($_.letter) $($_.label) [$($_.adGroup)]") }) -join '<br/>') } else { '<span style="color:#6B7280;">None</span>' }
+                $verBadge = if ($verified) { '<span style="display:inline-block;padding:2px 8px;border-radius:10px;background:#327864;color:#FFFFFF;font-size:11px;font-weight:700;">VERIFIED IN AD</span>' } else { '<span style="display:inline-block;padding:2px 8px;border-radius:10px;background:#D97706;color:#FFFFFF;font-size:11px;font-weight:700;">VERIFY WARNING</span>' }
+
+                try {
+                    $drvHtml = @"
+<div style="background:#F4F3F6;padding:12px;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="max-width:720px;margin:0 auto;background:#FFFFFF;border:1px solid #D1D5DB;border-radius:8px;overflow:hidden;">
+    <tr><td style="background:#4C4256;padding:16px 22px;border-bottom:4px solid #327864;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;color:#A0DDCF;text-transform:uppercase;">INTERNAL KEITH IT ONLY — NETWORK DRIVE ACCESS</div>
+      <div style="font-size:18px;font-weight:700;color:#FFFFFF;margin-top:4px;">Network Drive Access Updated: $([System.Net.WebUtility]::HtmlEncode($empDisp))</div>
+      <div style="font-size:12px;color:#E2E8F0;margin-top:4px;">Ref: $([System.Net.WebUtility]::HtmlEncode($handoff)) · Executed by: $([System.Net.WebUtility]::HtmlEncode($callerEmail))</div>
+    </td></tr>
+    <tr><td style="padding:18px 22px;font-size:13px;color:#1F1B24;">
+      <p style="margin-top:0;"><strong>Employee:</strong> $([System.Net.WebUtility]::HtmlEncode($empDisp)) (<code>$([System.Net.WebUtility]::HtmlEncode($empMail))</code> · AD: <code>$([System.Net.WebUtility]::HtmlEncode($adUser.SamAccountName))</code>)<br/>
+      <strong>AD Read-Back Status:</strong> $verBadge</p>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12.5px;margin-top:10px;">
+        <tr><td style="padding:8px 12px;border:1px solid #E5E7EB;background:#F8FAFC;font-weight:700;color:#4C4256;width:170px;">Drives Granted</td><td style="padding:8px 12px;border:1px solid #E5E7EB;color:#327864;font-weight:600;">$addHtml</td></tr>
+        <tr><td style="padding:8px 12px;border:1px solid #E5E7EB;background:#F8FAFC;font-weight:700;color:#4C4256;">Drives Revoked</td><td style="padding:8px 12px;border:1px solid #E5E7EB;color:#991B1B;font-weight:600;">$remHtml</td></tr>
+        <tr><td style="padding:8px 12px;border:1px solid #E5E7EB;background:#F8FAFC;font-weight:700;color:#4C4256;">Approval Note</td><td style="padding:8px 12px;border:1px solid #E5E7EB;">$([System.Net.WebUtility]::HtmlEncode($(if ($approvedBy) { $approvedBy } else { 'N/A (Standard / Removal)' })))</td></tr>
+        <tr><td style="padding:8px 12px;border:1px solid #E5E7EB;background:#F8FAFC;font-weight:700;color:#4C4256;">IT Notes</td><td style="padding:8px 12px;border:1px solid #E5E7EB;">$([System.Net.WebUtility]::HtmlEncode($(if ($notes) { $notes } else { 'None' })))</td></tr>
+      </table>
+    </td></tr>
+  </table>
+</div>
+"@
+                    $mailRes = Send-KeithGraphHtmlMail `
+                        -FromAddress 'IT@keithteam.com' `
+                        -ToAddresses $itRecips `
+                        -Subject "[KEITH Internal IT] Network Drive Access Updated - $empDisp ($($adUser.SamAccountName))" `
+                        -HtmlBody $drvHtml `
+                        -TimeoutSec 10
+                    if ($mailRes -and $mailRes.ok) {
+                        $itEmailSent = $true
+                        $logLines.Add("[LIVE] Sent Internal IT Drive Access confirmation email to $($itRecips -join ', ').")
+                    } else {
+                        $logLines.Add("[WARN] Internal IT Drive Access email warning: $(if ($mailRes -and $mailRes.error) { $mailRes.error } else { 'Unknown Graph error' })")
+                    }
+                } catch {
+                    $logLines.Add("[WARN] Internal IT Drive Access email warning (non-blocking): $($_.Exception.Message)")
+                }
+
+                $teamsHelperPath = 'C:\PS\Keith-LifecycleTeams.ps1'
+                if (Test-Path -LiteralPath $teamsHelperPath -PathType Leaf) {
+                    try {
+                        . $teamsHelperPath
+                        $drvFacts = @(
+                            @{ title = 'Employee';    value = "$empDisp ($($adUser.SamAccountName))" }
+                            @{ title = 'Executed By'; value = $callerEmail }
+                            @{ title = 'Changes';     value = $summary }
+                            @{ title = 'AD Verify';   value = $(if ($verified) { 'Verified on KEITH-DC01' } else { 'Verification Warning' }) }
+                        )
+                        Send-KeithLifecycleTeamsCard `
+                            -Title "Network Drive Access Updated: $empDisp" `
+                            -Subtitle "Ref $handoff | Verified on KEITH-DC01" `
+                            -Color $(if ($verified) { 'Good' } else { 'Warning' }) `
+                            -Facts $drvFacts `
+                            -ActionUrl "https://keith-dc01:8765/?tab=it-history" `
+                            -ActionLabel "View Audit Ledger" | Out-Null
+                        $teamsNotified = $true
+                        $logLines.Add("[LIVE] Posted Drive Access confirmation card to Teams channel.")
+                    } catch {
+                        $logLines.Add("[WARN] Teams card warning (non-blocking): $($_.Exception.Message)")
+                    }
+                }
+            }
             $auditRec = [ordered]@{
                 handoffId        = $handoff
                 workflowType     = 'DriveAccess'
@@ -4320,6 +4392,8 @@ function Invoke-KeithPortalApiRoute {
                 isDryRun       = $isDryRun
                 noChanges      = $false
                 verified       = $verified
+                itEmailSent    = $itEmailSent
+                teamsNotified  = $teamsNotified
                 handoffId      = $handoff
                 added          = @($toAdd | ForEach-Object { [ordered]@{ letter = $_.letter; label = $_.label; adGroup = $_.adGroup } })
                 removed        = @($toRemove | ForEach-Object { [ordered]@{ letter = $_.letter; label = $_.label; adGroup = $_.adGroup } })

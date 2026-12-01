@@ -424,7 +424,8 @@ try {
                             else { "Synced $targetUpn to IT Data Hub." }
             if ($DryRun) {
                 $fbSyncStatus = "completed"
-                Set-Stage 4 "completed" "[DRY-RUN] $fbSyncDetail" 92
+                $dryLabel = if ($fbSyncDetail -match '^\[DRY-RUN\]') { $fbSyncDetail } else { "[DRY-RUN] $fbSyncDetail" }
+                Set-Stage 4 "completed" $dryLabel 92
             } elseif ($fbRes -and ($fbRes.verified -or $fbRes.skipped)) {
                 $fbSyncStatus = "completed"
                 Set-Stage 4 "completed" $fbSyncDetail 92

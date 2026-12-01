@@ -1870,6 +1870,30 @@ $stepSummaryLines
         Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Internal IT summary email warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
     }
 
+    $teamsHelperPath = 'C:\PS\Keith-LifecycleTeams.ps1'
+    if ($Action -ne 'CancelScheduled' -and (Test-Path -LiteralPath $teamsHelperPath -PathType Leaf)) {
+        try {
+            . $teamsHelperPath
+            $offFacts = @(
+                @{ title = 'Employee';               value = "$EmployeeDisplayName ($TargetEmail)" }
+                @{ title = 'Mailbox Action';         value = "$Action (Backup: $M365BackupAction)" }
+                @{ title = 'Freed Licenses';         value = $(if ($freedLicenses.Count -gt 0) { $freedLicenses -join ', ' } else { 'None' }) }
+                @{ title = 'Freed Teams Phone';      value = $(if ($freedPhone) { $freedPhone } else { 'None' }) }
+                @{ title = 'IT Data Hub (Firebase)'; value = $(if ($fbOffSummary) { $fbOffSummary } else { 'Skipped / N/A' }) }
+            )
+            Send-KeithLifecycleTeamsCard `
+                -Title "Offboarding Completed: $EmployeeDisplayName" `
+                -Subtitle "Job $SafeJobId | Executed by $SubmittedBy" `
+                -Color $(if ($script:HasWarnings -or $stage9Warnings -gt 0) { 'Warning' } else { 'Good' }) `
+                -Facts $offFacts `
+                -ActionUrl "https://keith-dc01:8765/?tab=it-history" `
+                -ActionLabel "View Audit Ledger" | Out-Null
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'Posted Offboarding Verified Summary card to Teams channel.'
+        }
+        catch {
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Teams card warning (non-blocking): $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+        }
+    }
     # Mark dqEmailSent immediately BEFORE cache refresh so IT sees email confirmation right away
     $script:JobPayload.dqEmailSent = $dqSent
     Set-OffboardStage -StageNumber 10 -Status 'running' -Detail "DQ & IT emails sent (dqEmailSent=$dqSent); refreshing local portal caches..." -NoLogLine

@@ -1977,7 +1977,7 @@ $stepSummaryLines
     $dqSent = $false
     try {
         $dqSteps = @(
-            foreach ($st in ($script:JobState.steps | Where-Object { $_.key -ne 'finalize' })) {
+            foreach ($st in ($script:JobState.steps | Where-Object { $_.key -notin @('finalize', 'it_data_hub') })) {
                 if ($st.key -eq 'groups') {
                     [pscustomobject]@{
                         key       = $st.key
@@ -2011,6 +2011,80 @@ $stepSummaryLines
         Add-ProvisionLog "[Step 7] WARNING sending Dynamic Quest completion email: $($_.Exception.Message)"
     }
 
+    # 7b-2. Send Internal IT Verified Onboarding Summary Email + Teams Card (STRICTLY IT only; NEVER DQ or HR)
+    try {
+        $itStepRows = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($st in ($script:JobState.steps | Where-Object { $_.key -ne 'finalize' })) {
+            $bg = switch ([string]$st.status) {
+                'completed' { '#327864' }
+                'warning'   { '#D97706' }
+                'failed'    { '#991B1B' }
+                'skipped'   { '#536E83' }
+                default     { '#4C4256' }
+            }
+            $lbl = ConvertTo-HtmlSafe ([string]$st.label)
+            $res = ([string]$st.status).ToUpperInvariant()
+            $det = ConvertTo-HtmlSafe ([string]$st.detail)
+            $itStepRows.Add("<tr><td style='padding:7px 10px;border-bottom:1px solid #E2E8F0;font-weight:700;color:#4C4256;'>$lbl</td><td style='padding:7px 10px;border-bottom:1px solid #E2E8F0;white-space:nowrap;'><span style='display:inline-block;padding:2px 8px;border-radius:10px;background-color:$bg;color:#FFFFFF;font-size:10px;font-weight:700;'>$res</span></td><td style='padding:7px 10px;border-bottom:1px solid #E2E8F0;color:#1F2937;'>$det</td></tr>")
+        }
+        $itOnbHtml = @"
+<div style="background:#F4F3F6;padding:12px;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="max-width:740px;margin:0 auto;background:#FFFFFF;border:1px solid #D1D5DB;border-radius:8px;overflow:hidden;">
+    <tr><td style="background:#4C4256;padding:16px 22px;border-bottom:4px solid #327864;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:0.8px;color:#A0DDCF;text-transform:uppercase;">INTERNAL KEITH IT ONLY — DO NOT FORWARD EXTERNALLY</div>
+      <div style="font-size:18px;font-weight:700;color:#FFFFFF;margin-top:4px;">Onboarding Verified Summary: $(ConvertTo-HtmlSafe $employeeName)</div>
+      <div style="font-size:12px;color:#E2E8F0;margin-top:4px;">Handoff ID: $(ConvertTo-HtmlSafe $handoffId) · Status: $(ConvertTo-HtmlSafe $finalStatePreview) · Email: $(ConvertTo-HtmlSafe $assignedEmail)</div>
+    </td></tr>
+    <tr><td style="padding:18px 22px;font-size:13px;color:#1F1B24;">
+      <p style="margin-top:0;"><strong>Title / Department:</strong> $(ConvertTo-HtmlSafe $title) · $(ConvertTo-HtmlSafe $department)<br/>
+      <strong>Office / Start Date:</strong> $(ConvertTo-HtmlSafe $office) · $(ConvertTo-HtmlSafe $startDate)<br/>
+      <strong>License / Teams Phone:</strong> $(ConvertTo-HtmlSafe $licenseLabel) · $(ConvertTo-HtmlSafe $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'None' }))</p>
+      <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:12.5px;margin-top:10px;">
+        <tr>
+          <th align="left" style="padding:8px 10px;background:#4C4256;color:#FFFFFF;">Step</th>
+          <th align="left" style="padding:8px 10px;background:#4C4256;color:#FFFFFF;">Status</th>
+          <th align="left" style="padding:8px 10px;background:#327864;color:#FFFFFF;">Verified Output</th>
+        </tr>
+        $($itStepRows -join "`n")
+      </table>
+    </td></tr>
+  </table>
+</div>
+"@
+        Send-KeithProvisioningGraphMail `
+            -ToAddresses $script:InternalItEmails `
+            -CcAddresses @() `
+            -Subject "[KEITH Internal IT] Onboarding Verified Summary - $employeeName ($assignedEmail)" `
+            -HtmlBody $itOnbHtml
+        Add-ProvisionLog "[Step 8] Sent Internal IT Onboarding Verified Summary email to $($script:InternalItEmails -join ', ')."
+    }
+    catch {
+        Add-ProvisionLog "[Step 8] WARNING sending Internal IT Onboarding Summary email (non-blocking): $($_.Exception.Message)"
+    }
+
+    $teamsHelperPath = 'C:\PS\Keith-LifecycleTeams.ps1'
+    if (Test-Path -LiteralPath $teamsHelperPath -PathType Leaf) {
+        try {
+            . $teamsHelperPath
+            $onbFacts = @(
+                @{ title = 'Employee';              value = "$employeeName ($assignedEmail)" }
+                @{ title = 'Role / Dept / Office';  value = "$title | $department | $office" }
+                @{ title = 'License / Phone';       value = "$licenseLabel | $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'No Teams Phone' })" }
+                @{ title = 'IT Data Hub (Firebase)'; value = "[$($fbSyncStatus.ToUpper())] $fbSyncDetail" }
+            )
+            Send-KeithLifecycleTeamsCard `
+                -Title "Onboarding Completed: $employeeName" `
+                -Subtitle "Handoff $handoffId | State: $finalStatePreview" `
+                -Color $(if ($finalStatePreview -eq 'Completed') { 'Good' } else { 'Warning' }) `
+                -Facts $onbFacts `
+                -ActionUrl "https://keith-dc01:8765/?tab=it-history" `
+                -ActionLabel "View Audit Ledger" | Out-Null
+            Add-ProvisionLog "[Step 8] Posted Onboarding Verified Summary card to Teams channel."
+        }
+        catch {
+            Add-ProvisionLog "[Step 8] Teams card warning (non-blocking): $($_.Exception.Message)"
+        }
+    }
     # 7c. Refresh live portal caches (Export-KeithUsers.ps1 & Export-KeithOnboardOptions.ps1)
     if (Test-Path -LiteralPath $script:ExportUsersScript -PathType Leaf) {
         try {
