@@ -1882,6 +1882,23 @@ function New-KeithHrAlertEmailHtml {
     $subBy = ConvertTo-KeithHtmlEncoded "$($Record.submittedByName) ($($Record.submittedByEmail))"
     $sup = if ($hr -and $hr.supervisorName) { ConvertTo-KeithHtmlEncoded ([string]$hr.supervisorName) } else { 'TBD' }
     $notes = if ($hr -and $hr.notes) { ConvertTo-KeithHtmlEncoded ([string]$hr.notes) } else { 'None provided' }
+    $reqDriveSummary = 'None requested'
+    if ($hr -and [bool]$hr.noAdditionalDriveAccess) {
+        $reqDriveSummary = 'No additional network drive access needed'
+    } elseif ($hr -and $hr.requestedDrives -and @($hr.requestedDrives).Count -gt 0) {
+        $catLookup = @{}
+        foreach ($ds in (Get-KeithDriveAccessAllowlist)) { $catLookup[$ds.adGroup.ToLowerInvariant()] = $ds }
+        $parts = @($hr.requestedDrives | ForEach-Object {
+            $k = ([string]$_).Trim().ToLowerInvariant()
+            if ($catLookup.ContainsKey($k)) {
+                $item = $catLookup[$k]
+                "$($item.letter) $($item.label)$(if ($item.approvalRequired) { ' [Approval Required]' } else { '' })"
+            } else { [string]$_ }
+        })
+        $reqDriveSummary = $parts -join ', '
+        if ($hr.driveAccessApprovalNote) { $reqDriveSummary += " (Note: $($hr.driveAccessApprovalNote))" }
+    }
+    $reqDrivesEsc = ConvertTo-KeithHtmlEncoded $reqDriveSummary
     $handoffIdEsc = ConvertTo-KeithHtmlEncoded ([string]$Record.handoffId)
     $part2UrlEsc = ConvertTo-KeithHtmlEncoded $part2Url
 
@@ -1914,7 +1931,8 @@ function New-KeithHrAlertEmailHtml {
                 <tr><td style="font-weight:700;color:#4C4256;border-bottom:1px solid #E5E7EB;">Start Date</td><td style="color:#111827;border-bottom:1px solid #E5E7EB;font-weight:700;">$start</td></tr>
                 <tr style="background-color:#F8FAFC;"><td style="font-weight:700;color:#4C4256;border-bottom:1px solid #E5E7EB;">Supervisor</td><td style="color:#111827;border-bottom:1px solid #E5E7EB;">$sup</td></tr>
                 <tr><td style="font-weight:700;color:#4C4256;border-bottom:1px solid #E5E7EB;">Submitted By (HR)</td><td style="color:#111827;border-bottom:1px solid #E5E7EB;">$subBy</td></tr>
-                <tr style="background-color:#F8FAFC;"><td style="font-weight:700;color:#4C4256;">HR Notes</td><td style="color:#111827;">$notes</td></tr>
+                <tr style="background-color:#F8FAFC;"><td style="font-weight:700;color:#4C4256;border-bottom:1px solid #E5E7EB;">Requested Network Drives</td><td style="color:#111827;border-bottom:1px solid #E5E7EB;">$reqDrivesEsc</td></tr>
+                <tr><td style="font-weight:700;color:#4C4256;">HR Notes</td><td style="color:#111827;">$notes</td></tr>
               </table>
 
               <div style="margin-top:22px;text-align:center;">
@@ -5280,6 +5298,37 @@ function Invoke-KeithPortalApiRoute {
             return $true
         }
 
+        # Hard Allowlist Guardrail for Optional Network Drive Access (\\KEITH-FS01)
+        $noAddDrives   = if ($null -ne $body.noAdditionalDriveAccess) { [bool]$body.noAdditionalDriveAccess } elseif ($body.hrData -and $null -ne $body.hrData.noAdditionalDriveAccess) { [bool]$body.hrData.noAdditionalDriveAccess } else { $false }
+        $driveApprNote = Get-KeithFirstString @($body.driveAccessApprovalNote, $(if ($body.hrData) { $body.hrData.driveAccessApprovalNote } else { $null }), '')
+        $rawDriveGrps  = if ($noAddDrives) { @() }
+                         elseif ($null -ne $body.driveAccessGroupsFinal) { @($body.driveAccessGroupsFinal) }
+                         elseif ($body.itData -and $null -ne $body.itData.driveAccessGroups) { @($body.itData.driveAccessGroups) }
+                         elseif ($body.hrData -and $null -ne $body.hrData.requestedDrives) { @($body.hrData.requestedDrives) }
+                         else { @() }
+        $driveCatalogMap = @{}
+        foreach ($dSpec in (Get-KeithDriveAccessAllowlist)) { $driveCatalogMap[$dSpec.adGroup.ToLowerInvariant()] = $dSpec }
+        $driveGroupsList = New-Object 'System.Collections.Generic.List[string]'
+        $seenDrv = @{}
+        foreach ($dg in $rawDriveGrps) {
+            $dgClean = ([string]$dg).Trim()
+            if (-not $dgClean) { continue }
+            $dgKey = $dgClean.ToLowerInvariant()
+            if (-not $driveCatalogMap.ContainsKey($dgKey)) {
+                Write-KeithBackendLog "[it-complete] BLOCKED non-allowlisted drive group '$dgClean' requested by $callerEmail." -Level 'WARN'
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{
+                    error = "Blocked: '$dgClean' is not an allowlisted KEITH-FS01 network drive group."
+                    code  = 'NON_ALLOWLISTED_DRIVE_GROUP'
+                } -StatusCode 400
+                return $true
+            }
+            $canonGrp = [string]$driveCatalogMap[$dgKey].adGroup
+            if (-not $seenDrv.ContainsKey($dgKey)) {
+                $seenDrv[$dgKey] = $true
+                $driveGroupsList.Add($canonGrp)
+            }
+        }
+        $driveGroupsFinal = @($driveGroupsList.ToArray())
         $existing     = @(Read-KeithSubmissionsLedger)
         $prior        = if ($body.handoffId) { $existing | Where-Object { $_.handoffId -eq [string]$body.handoffId } | Select-Object -First 1 } else { $null }
         $priorIsDry   = if ($prior) { [bool]$prior.isDryRun } else { $false }
@@ -5339,6 +5388,7 @@ function Invoke-KeithPortalApiRoute {
             $simLog = @(
                 "[Dry-Run] Validated alias collision engine for '$assignedMail' (zero live changes performed)."
                 "[Dry-Run] Employment Type: $empType | Orientation: $orientMode."
+                "[Dry-Run] Network Drive Access: $(if ($noAddDrives) { 'No additional drives needed (skipped)' } elseif ($driveGroupsFinal.Count -gt 0) { $driveGroupsFinal -join ', ' } else { 'None selected (skipped)' })."
                 "[Dry-Run] Personal Phone Apps: $installApps | Mobile Assets Logged: $($sanitizedMobileDevs.Count)."
                 "[Dry-Run] Planned OU: $(if ([bool]$body.hrData.excludeFromKnowBe4) { $script:KeithConfig.Kb4ExclusionUsersOu } else { $script:KeithConfig.StandardUsersOu })."
                 "[Dry-Run] Planned Certifications -> AD Fax: $(if ($certsLine) { $certsLine } else { 'None' })."
@@ -5482,6 +5532,9 @@ function Invoke-KeithPortalApiRoute {
             m365Groups             = @($m365Final)
             distributionLists      = @($dlsFinal)
             sharedMailboxes        = @($sharedMbxFinal)
+            driveAccessGroups      = @($driveGroupsFinal)
+            noAdditionalDriveAccess= $noAddDrives
+            driveAccessApprovalNote= $driveApprNote
             dqEmailHtml            = $dqHtml
             submittedByName        = Get-KeithFirstString @($(if ($prior) { $prior.submittedByName } else { $null }), $body.submittedByName)
             submittedByEmail       = Get-KeithFirstString @($(if ($prior) { $prior.submittedByEmail } else { $null }), $body.submittedByEmail)
@@ -5509,6 +5562,7 @@ function Invoke-KeithPortalApiRoute {
                 [ordered]@{ key = 'calendar';    label = 'Calendar Reviewer';               status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'teams_phone'; label = 'Teams Phone';                     status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'groups';      label = 'Groups, DLs & Shared Mailboxes';  status = 'pending'; detail = 'Queued' }
+                [ordered]@{ key = 'drive_access'; label = 'Network Drive Access (AD GPO)';        status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'it_data_hub'; label = 'IT Data Hub (Firebase) Sync & Verify'; status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'finalize';    label = 'Audit, DQ Email & Cache Refresh'; status = 'pending'; detail = 'Queued' }
             )

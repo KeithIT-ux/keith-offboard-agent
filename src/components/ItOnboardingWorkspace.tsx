@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ONBOARD_DRIVE_ACCESS_OPTIONS } from '../types/portal';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -170,6 +171,7 @@ const DEFAULT_PROVISIONING_STEPS: ProvisioningJobStep[] = [
   { key: 'calendar', label: 'Calendar Reviewer', status: 'pending', detail: 'Queued' },
   { key: 'teams_phone', label: 'Teams Phone', status: 'pending', detail: 'Queued' },
   { key: 'groups', label: 'Groups, DLs & Shared Mailboxes', status: 'pending', detail: 'Queued' },
+  { key: 'drive_access', label: 'Network Drive Access (AD GPO)', status: 'pending', detail: 'Queued' },
   { key: 'it_data_hub', label: 'IT Data Hub (Firebase) Sync & Verify', status: 'pending', detail: 'Queued' },
   { key: 'finalize', label: 'Audit, DQ Email & Cache Refresh', status: 'pending', detail: 'Queued' },
 ];
@@ -1120,12 +1122,19 @@ export default function ItOnboardingWorkspace({
     if (licenseBundle === 'StandardAndPhone' && assignedPhoneCollision) {
       b.push(`Selected Teams phone ${normalizedPhone} is already assigned.`);
     }
+    const itRestrictedDrives =
+      !isCloudOnlyUser && !hr.noAdditionalDriveAccess
+        ? ONBOARD_DRIVE_ACCESS_OPTIONS.filter((d) => d.approvalRequired && (hr.requestedDrives ?? []).includes(d.adGroup))
+        : [];
+    if (itRestrictedDrives.length > 0 && !hr.itDriveApprovalConfirmed) {
+      b.push('Confirm IT approval sign-off for restricted network drive(s): ' + itRestrictedDrives.map((d) => d.letter + ' ' + d.label).join(', ') + '.');
+    }
     if (executionMode === 'Scheduled') {
       if (!scheduledTime) b.push('Choose a scheduled execution time.');
       else if (new Date(scheduledTime).getTime() <= Date.now()) b.push('Scheduled time must be in the future.');
     }
     return b;
-  }, [hr, effectiveAlias, aliasResult, effectiveEmail, passwordValid, licenseBundle, isProtectedOfficePhoneSelected, teamsPhoneNumber, assignedPhoneCollision, normalizedPhone, executionMode, scheduledTime]);
+  }, [hr, isCloudOnlyUser, effectiveAlias, aliasResult, effectiveEmail, passwordValid, licenseBundle, isProtectedOfficePhoneSelected, teamsPhoneNumber, assignedPhoneCollision, normalizedPhone, executionMode, scheduledTime]);
 
   const copyPassword = async () => {
     try {
@@ -1184,6 +1193,9 @@ export default function ItOnboardingWorkspace({
           calendarInvite: calendarInvitePayload,
           m365GroupsFinal: m365Final,
           distributionListsFinal: hr.distributionLists,
+          driveAccessGroupsFinal: isCloudOnlyUser || hr.noAdditionalDriveAccess ? [] : (hr.requestedDrives ?? []),
+          noAdditionalDriveAccess: Boolean(hr.noAdditionalDriveAccess),
+          driveAccessApprovalNote: (hr.driveAccessApprovalNote ?? '').trim(),
           certificationsLine: formatCertificationLine(hr),
           dqEmailHtml,
           employeeName: fullName,
@@ -2210,6 +2222,126 @@ export default function ItOnboardingWorkspace({
                       </div>
                     </div>
 
+                    {/* Network Drive Access (Optional — AD GPO, Internal IT + Teams Only) */}
+                    <div className="rounded-xl border border-gray-200 bg-[#F8FAFC] p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#4C4256]">
+                          <Layers className="h-3.5 w-3.5 text-[#327864]" /> Network Drive Access (Optional · AD GPO)
+                        </span>
+                        <label className={`inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#4C4256] ${isCloudOnlyUser ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}>
+                          <input
+                            type="checkbox"
+                            disabled={isCloudOnlyUser}
+                            checked={isCloudOnlyUser ? true : Boolean(hr.noAdditionalDriveAccess)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setHr((p) => ({
+                                ...p,
+                                noAdditionalDriveAccess: checked,
+                                requestedDrives: checked ? [] : (p.requestedDrives ?? []),
+                                itDriveApprovalConfirmed: checked ? false : Boolean(p.itDriveApprovalConfirmed),
+                              }));
+                            }}
+                            className="h-3.5 w-3.5 rounded accent-[#327864]"
+                          />
+                          <span>No additional drive access needed</span>
+                        </label>
+                      </div>
+
+                      {isCloudOnlyUser ? (
+                        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-[11.5px] text-slate-600">
+                          Cloud-Only account (Business Basic / No Computer): on-prem <code>\\KEITH-FS01</code> drive groups will be automatically skipped in Step 7.
+                        </div>
+                      ) : (
+                        <div className={hr.noAdditionalDriveAccess ? 'pointer-events-none opacity-45 space-y-2' : 'space-y-2'}>
+                          <div className="flex flex-wrap gap-1.5">
+                            {ONBOARD_DRIVE_ACCESS_OPTIONS.map((drv) => {
+                              const on = (hr.requestedDrives ?? []).includes(drv.adGroup);
+                              return (
+                                <button
+                                  key={drv.id}
+                                  type="button"
+                                  disabled={Boolean(hr.noAdditionalDriveAccess)}
+                                  onClick={() =>
+                                    setHr((p) => {
+                                      const cur = p.requestedDrives ?? [];
+                                      const next = on ? cur.filter((g) => g !== drv.adGroup) : [...cur, drv.adGroup];
+                                      const stillRestricted = ONBOARD_DRIVE_ACCESS_OPTIONS.some(
+                                        (o) => o.approvalRequired && next.includes(o.adGroup),
+                                      );
+                                      return {
+                                        ...p,
+                                        noAdditionalDriveAccess: false,
+                                        requestedDrives: next,
+                                        itDriveApprovalConfirmed: stillRestricted ? Boolean(p.itDriveApprovalConfirmed) : false,
+                                      };
+                                    })
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                    on
+                                      ? drv.approvalRequired
+                                        ? 'border-amber-500 bg-amber-100 text-amber-950'
+                                        : 'border-[#327864] bg-[#A0DDCF] text-[#1f1b24]'
+                                      : drv.approvalRequired
+                                        ? 'border-amber-200 bg-white text-gray-700 hover:border-amber-400'
+                                        : 'border-gray-200 bg-white text-gray-600 hover:border-[#327864]/50'
+                                  }`}
+                                >
+                                  {on && <Check className={`h-3 w-3 ${drv.approvalRequired ? 'text-amber-700' : 'text-[#327864]'}`} />}
+                                  {drv.approvalRequired && !on && <Lock className="h-3 w-3 text-amber-600" />}
+                                  <span className="font-mono font-bold">{drv.letter}</span>
+                                  <span>{drv.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {!hr.noAdditionalDriveAccess &&
+                            ONBOARD_DRIVE_ACCESS_OPTIONS.some(
+                              (d) => d.approvalRequired && (hr.requestedDrives ?? []).includes(d.adGroup),
+                            ) && (
+                              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-bold text-amber-900">
+                                  <span className="inline-flex items-center gap-1">
+                                    <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                                    Restricted Drive(s) Selected — IT Confirmation Required
+                                  </span>
+                                  {hr.restrictedDrivesConfirmed && (
+                                    <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[10px] font-bold text-amber-950">
+                                      HR Confirmed Request
+                                    </span>
+                                  )}
+                                </div>
+                                <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                                  {ONBOARD_DRIVE_ACCESS_OPTIONS.filter(
+                                    (d) => d.approvalRequired && (hr.requestedDrives ?? []).includes(d.adGroup),
+                                  ).map((d) => (
+                                    <li key={d.id}>
+                                      <strong>{d.letter} {d.label}:</strong> {d.approvalNote}
+                                    </li>
+                                  ))}
+                                </ul>
+                                <input
+                                  type="text"
+                                  value={hr.driveAccessApprovalNote ?? ''}
+                                  onChange={(e) => setHr((p) => ({ ...p, driveAccessApprovalNote: e.target.value }))}
+                                  placeholder="Approved by / ticket reference (logged to DriveAccess-Audit.csv)..."
+                                  className="w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-[#1f1b24] focus:border-[#327864] focus:outline-none"
+                                />
+                                <label className="flex cursor-pointer items-start gap-2 text-[11.5px] font-semibold text-amber-950">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(hr.itDriveApprovalConfirmed)}
+                                    onChange={(e) => setHr((p) => ({ ...p, itDriveApprovalConfirmed: e.target.checked }))}
+                                    className="mt-0.5 h-4 w-4 rounded accent-[#327864]"
+                                  />
+                                  <span>IT Sign-Off: I have verified approval for the restricted drive(s) above and authorize AD group assignment.</span>
+                                </label>
+                              </div>
+                            )}
+                        </div>
+                      )}
+                    </div>
                     <label className={`flex items-center gap-2 text-xs font-semibold text-[#4C4256] ${isNoComputer ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
                       <input
                         type="checkbox"

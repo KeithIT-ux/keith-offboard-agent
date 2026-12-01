@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { ONBOARD_DRIVE_ACCESS_OPTIONS } from '../types/portal';
 import {
   Award,
   Briefcase,
@@ -118,6 +119,10 @@ export function createDefaultHrInput(): HrNewHireInput {
     m365GroupOtherText: '',
     distributionLists: [],
     excludeFromKnowBe4: false,
+    requestedDrives: [],
+    noAdditionalDriveAccess: false,
+    restrictedDrivesConfirmed: false,
+    driveAccessApprovalNote: '',
     notes: '',
   };
 }
@@ -376,6 +381,12 @@ export default function HrNewHireWizard({
     if (otherGroupChecked && !form.m365GroupOtherText.trim()) {
       e4.push('Enter the Other Microsoft 365 Group name or uncheck Other.');
     }
+    const hrRestrictedDrives = !form.noAdditionalDriveAccess
+      ? ONBOARD_DRIVE_ACCESS_OPTIONS.filter((d) => d.approvalRequired && (form.requestedDrives ?? []).includes(d.adGroup))
+      : [];
+    if (hrRestrictedDrives.length > 0 && !form.restrictedDrivesConfirmed) {
+      e4.push('Confirm leadership approval for the selected restricted network drive(s), or uncheck them.');
+    }
 
     return { 1: e1, 2: e2, 3: e3, 4: e4 };
   }, [form, showRemoteSubLocation, otherGroupChecked]);
@@ -483,6 +494,10 @@ export default function HrNewHireWizard({
       emailCollisionNote: collisionNote,
       isPrimaryEmailAvailable: isPrimaryAvail,
       m365GroupOtherText: otherGroupChecked ? form.m365GroupOtherText.trim() : '',
+      requestedDrives: form.noAdditionalDriveAccess ? [] : (form.requestedDrives ?? []),
+      noAdditionalDriveAccess: Boolean(form.noAdditionalDriveAccess),
+      restrictedDrivesConfirmed: form.noAdditionalDriveAccess ? false : Boolean(form.restrictedDrivesConfirmed),
+      driveAccessApprovalNote: form.noAdditionalDriveAccess ? '' : (form.driveAccessApprovalNote ?? '').trim(),
     };
 
     const payloadBody = {
@@ -1701,6 +1716,159 @@ export default function HrNewHireWizard({
                 </div>
               </div>
 
+              {/* Network Drive Access (Optional) */}
+              <div className="rounded-xl border border-gray-200 bg-white p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-[#327864]" />
+                    <span className="text-xs font-bold uppercase tracking-wide text-[#4C4256]">
+                      Network Drive Access (Optional)
+                    </span>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-gray-200 bg-[#F8FAFC] px-2.5 py-1 text-xs font-semibold text-[#4C4256]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.noAdditionalDriveAccess)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setForm((p) => ({
+                          ...p,
+                          noAdditionalDriveAccess: checked,
+                          requestedDrives: checked ? [] : (p.requestedDrives ?? []),
+                          restrictedDrivesConfirmed: checked ? false : Boolean(p.restrictedDrivesConfirmed),
+                          driveAccessApprovalNote: checked ? '' : (p.driveAccessApprovalNote ?? ''),
+                        }));
+                      }}
+                      className="h-3.5 w-3.5 rounded accent-[#327864]"
+                    />
+                    <span>No additional network drive access needed</span>
+                  </label>
+                </div>
+
+                {form.provideComputer === 'No' && (
+                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    Note: Network drives apply to KEITH workstations / Active Directory accounts and are skipped for email-only (No Computer) hires.
+                  </p>
+                )}
+
+                <div className={form.noAdditionalDriveAccess ? 'pointer-events-none opacity-45 space-y-3' : 'space-y-3'}>
+                  <div>
+                    <span className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+                      Standard Drives
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {ONBOARD_DRIVE_ACCESS_OPTIONS.filter((d) => !d.approvalRequired).map((drv) => {
+                        const on = (form.requestedDrives ?? []).includes(drv.adGroup);
+                        return (
+                          <button
+                            key={drv.id}
+                            type="button"
+                            disabled={Boolean(form.noAdditionalDriveAccess)}
+                            onClick={() =>
+                              setForm((p) => {
+                                const cur = p.requestedDrives ?? [];
+                                return {
+                                  ...p,
+                                  noAdditionalDriveAccess: false,
+                                  requestedDrives: on ? cur.filter((g) => g !== drv.adGroup) : [...cur, drv.adGroup],
+                                };
+                              })
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                              on
+                                ? 'border-[#327864] bg-[#A0DDCF] text-[#1f1b24]'
+                                : 'border-gray-200 bg-white text-gray-700 hover:border-[#327864]/50'
+                            }`}
+                          >
+                            {on && <Check className="h-3.5 w-3.5 text-[#327864]" />}
+                            <span className="font-mono font-bold text-[#4C4256]">{drv.letter}</span>
+                            <span>{drv.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-700">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Restricted / Approval-Required Drives
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {ONBOARD_DRIVE_ACCESS_OPTIONS.filter((d) => d.approvalRequired).map((drv) => {
+                        const on = (form.requestedDrives ?? []).includes(drv.adGroup);
+                        return (
+                          <button
+                            key={drv.id}
+                            type="button"
+                            disabled={Boolean(form.noAdditionalDriveAccess)}
+                            onClick={() =>
+                              setForm((p) => {
+                                const cur = p.requestedDrives ?? [];
+                                const next = on ? cur.filter((g) => g !== drv.adGroup) : [...cur, drv.adGroup];
+                                const stillRestricted = ONBOARD_DRIVE_ACCESS_OPTIONS.some(
+                                  (o) => o.approvalRequired && next.includes(o.adGroup),
+                                );
+                                return {
+                                  ...p,
+                                  noAdditionalDriveAccess: false,
+                                  requestedDrives: next,
+                                  restrictedDrivesConfirmed: stillRestricted ? Boolean(p.restrictedDrivesConfirmed) : false,
+                                };
+                              })
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                              on
+                                ? 'border-amber-500 bg-amber-100 text-amber-950'
+                                : 'border-amber-200 bg-amber-50/40 text-gray-700 hover:border-amber-400'
+                            }`}
+                          >
+                            {on && <Check className="h-3.5 w-3.5 text-amber-700" />}
+                            <span className="font-mono font-bold text-amber-900">{drv.letter}</span>
+                            <span>{drv.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {!form.noAdditionalDriveAccess &&
+                    ONBOARD_DRIVE_ACCESS_OPTIONS.some(
+                      (d) => d.approvalRequired && (form.requestedDrives ?? []).includes(d.adGroup),
+                    ) && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/80 p-3 space-y-2.5">
+                        <div className="text-xs font-bold text-amber-900">
+                          Restricted Drive Approval Confirmation Required
+                        </div>
+                        <ul className="list-disc pl-4 text-[11.5px] text-amber-900 space-y-0.5">
+                          {ONBOARD_DRIVE_ACCESS_OPTIONS.filter(
+                            (d) => d.approvalRequired && (form.requestedDrives ?? []).includes(d.adGroup),
+                          ).map((d) => (
+                            <li key={d.id}>
+                              <strong>{d.letter} {d.label}:</strong> {d.approvalNote}
+                            </li>
+                          ))}
+                        </ul>
+                        <input
+                          type="text"
+                          value={form.driveAccessApprovalNote ?? ''}
+                          onChange={(e) => setForm((p) => ({ ...p, driveAccessApprovalNote: e.target.value }))}
+                          placeholder="Approver name or reference (e.g., Approved by Alex L / Nicole C)..."
+                          className="w-full rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs text-[#1f1b24] focus:border-[#327864] focus:outline-none"
+                        />
+                        <label className="flex cursor-pointer items-start gap-2 text-xs font-semibold text-amber-950">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(form.restrictedDrivesConfirmed)}
+                            onChange={(e) => setForm((p) => ({ ...p, restrictedDrivesConfirmed: e.target.checked }))}
+                            className="mt-0.5 h-4 w-4 rounded accent-[#327864]"
+                          />
+                          <span>I confirm leadership approval is in place (or requested for IT verification) for the restricted drive(s) selected above.</span>
+                        </label>
+                      </div>
+                    )}
+                </div>
+              </div>
               {/* Security Awareness Training */}
               <div className="rounded-xl border border-gray-200 bg-[#F8FAFC] p-4">
                 <label className={`flex items-center gap-3 text-sm font-semibold text-[#4C4256] ${form.provideComputer === 'No' ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
@@ -1969,7 +2137,7 @@ export default function HrNewHireWizard({
                 <div className="flex items-start justify-between gap-2 py-2">
                   <dt className="text-gray-500">Groups &amp; DLs</dt>
                   <dd className="text-right font-medium text-[#1f1b24]">
-                    {form.m365Groups.length} M365 · {form.distributionLists.length} DL
+                    {form.m365Groups.length} M365 · {form.distributionLists.length} DL · {form.noAdditionalDriveAccess ? 'No Extra Drives' : `${(form.requestedDrives ?? []).length} Drives`}
                   </dd>
                 </div>
               </dl>

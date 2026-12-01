@@ -275,6 +275,11 @@ export interface HrNewHireInput {
   m365GroupOtherText: string;
   distributionLists: string[];
   excludeFromKnowBe4: boolean;
+  requestedDrives?: string[];
+  noAdditionalDriveAccess?: boolean;
+  restrictedDrivesConfirmed?: boolean;
+  itDriveApprovalConfirmed?: boolean;
+  driveAccessApprovalNote?: string;
   notes: string;
 }
 
@@ -297,6 +302,9 @@ export interface ItPart2Input {
   scheduledTime: string;
   includeAllSiteStaff: boolean;
   mobileDevices?: MobileDeviceAsset[];
+  driveAccessGroups?: string[];
+  noAdditionalDriveAccess?: boolean;
+  driveAccessApprovalNote?: string;
 }
 
 export type SubmissionWorkflowType = 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave' | 'DriveAccess';
@@ -478,3 +486,24 @@ export interface AliasCollisionResult {
   available: boolean;
   source: 'live' | 'directory-fallback';
 }
+
+export interface OnboardDriveOption {
+  id: string;
+  letter: string;
+  label: string;
+  adGroup: string;
+  sensitivity: 'standard' | 'corporate' | 'sensitive' | 'restricted';
+  approvalRequired: boolean;
+  approvalNote: string;
+}
+
+export const ONBOARD_DRIVE_ACCESS_OPTIONS: readonly OnboardDriveOption[] = [
+  { id: 'drive-a', letter: 'A:', label: 'FLLAirport', adGroup: '07 WORK AUTHORIZATIONS Users', sensitivity: 'standard', approvalRequired: false, approvalNote: '' },
+  { id: 'drive-r', letter: 'R:', label: 'Corporate Documents', adGroup: 'KEITH Corporate Documents', sensitivity: 'corporate', approvalRequired: false, approvalNote: '' },
+  { id: 'drive-u', letter: 'U:', label: 'Home Folder', adGroup: 'Home Folder Users', sensitivity: 'standard', approvalRequired: false, approvalNote: '' },
+  { id: 'drive-i', letter: 'I:', label: 'Accounting Data', adGroup: 'Accounting Users', sensitivity: 'sensitive', approvalRequired: true, approvalNote: 'Accounting / Finance approval required before granting.' },
+  { id: 'drive-j', letter: 'J:', label: 'Accounts Payable', adGroup: 'Accounts Payable', sensitivity: 'sensitive', approvalRequired: true, approvalNote: 'Accounting / AP approval required before granting.' },
+  { id: 'drive-v', letter: 'V:', label: 'Executive Team', adGroup: 'Executive Team (Private Data Users)', sensitivity: 'restricted', approvalRequired: true, approvalNote: 'STRICT: Access must be approved by Alex L or Dodie only.' },
+  { id: 'drive-x', letter: 'X:', label: 'Human Resources', adGroup: 'KEITH Employee Files Users', sensitivity: 'restricted', approvalRequired: true, approvalNote: 'STRICT: HR leadership approval required (Employee Files).' },
+  { id: 'drive-y', letter: 'Y:', label: 'Finance', adGroup: 'Finance Users', sensitivity: 'sensitive', approvalRequired: true, approvalNote: 'Finance leadership approval required before granting.' },
+];

@@ -752,6 +752,7 @@ $steps = @(
     [ordered]@{ key = 'calendar';    label = 'Calendar Reviewer';               status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'teams_phone'; label = 'Teams Phone';                     status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'groups';      label = 'Groups, DLs & Shared Mailboxes';  status = 'pending'; detail = 'Queued' }
+    [ordered]@{ key = 'drive_access'; label = 'Network Drive Access (AD GPO)';        status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'it_data_hub'; label = 'IT Data Hub (Firebase) Sync & Verify'; status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'finalize';    label = 'Audit, DQ Email & Cache Refresh'; status = 'pending'; detail = 'Queued' }
 )
@@ -1870,13 +1871,122 @@ try {
     Set-StepState -Key 'groups' -Status $portalGroupStatus -Detail $portalGroupDetail
 
     # ==========================================================================
-    #  STEP 7: IT Data Hub (Firebase) Sync & Verify (itdatahub only; non-blocking)
+    #  STEP 7: Network Drive Access (AD GPO — Optional, Allowlist + Read-Back Verify)
+    # ==========================================================================
+    $driveStepStatus = 'skipped'
+    $driveStepDetail = 'No additional network drive access requested.'
+    $driveAllowMap   = @{
+        '07 work authorizations users'        = @{ letter = 'A:'; label = 'FLLAirport';          adGroup = '07 WORK AUTHORIZATIONS Users' }
+        'accounting users'                    = @{ letter = 'I:'; label = 'Accounting Data';     adGroup = 'Accounting Users' }
+        'accounts payable'                    = @{ letter = 'J:'; label = 'Accounts Payable';    adGroup = 'Accounts Payable' }
+        'keith corporate documents'           = @{ letter = 'R:'; label = 'Corporate Documents'; adGroup = 'KEITH Corporate Documents' }
+        'home folder users'                   = @{ letter = 'U:'; label = 'Home Folder';         adGroup = 'Home Folder Users' }
+        'executive team (private data users)' = @{ letter = 'V:'; label = 'Executive Team';      adGroup = 'Executive Team (Private Data Users)' }
+        'keith employee files users'          = @{ letter = 'X:'; label = 'Human Resources';     adGroup = 'KEITH Employee Files Users' }
+        'finance users'                       = @{ letter = 'Y:'; label = 'Finance';             adGroup = 'Finance Users' }
+        '06 invoicing users ro'               = @{ letter = 'W:'; label = '06 Invoicing (RO)';   adGroup = '06 INVOICING Users RO' }
+        '06 invoicing users r-w'              = @{ letter = 'W:'; label = '06 Invoicing (R/W)';  adGroup = '06 INVOICING Users R-W' }
+    }
+    $noAddDrives   = if ($null -ne $payload.noAdditionalDriveAccess) { [bool]$payload.noAdditionalDriveAccess } elseif ($hrData -and $null -ne $hrData.noAdditionalDriveAccess) { [bool]$hrData.noAdditionalDriveAccess } else { $false }
+    $driveApprNote = Get-FirstNonEmptyString @($payload.driveAccessApprovalNote, $(if ($hrData) { $hrData.driveAccessApprovalNote } else { $null }), '')
+    $rawDriveReq   = if ($noAddDrives) { @() }
+                     elseif ($null -ne $payload.driveAccessGroups) { @($payload.driveAccessGroups) }
+                     elseif ($itData -and $null -ne $itData.driveAccessGroups) { @($itData.driveAccessGroups) }
+                     elseif ($hrData -and $null -ne $hrData.requestedDrives) { @($hrData.requestedDrives) }
+                     else { @() }
+    $validDriveSpecs = New-Object 'System.Collections.Generic.List[hashtable]'
+    $seenDrvKeys     = @{}
+    foreach ($dg in $rawDriveReq) {
+        $k = ([string]$dg).Trim().ToLowerInvariant()
+        if ($k -and $driveAllowMap.ContainsKey($k) -and -not $seenDrvKeys.ContainsKey($k)) {
+            $seenDrvKeys[$k] = $true
+            $validDriveSpecs.Add($driveAllowMap[$k])
+        }
+    }
+
+    if ($noAddDrives -or $validDriveSpecs.Count -eq 0) {
+        $driveStepStatus = 'skipped'
+        $driveStepDetail = if ($noAddDrives) { 'Opted out: No additional network drive access needed.' } else { 'No additional network drive access requested.' }
+        Set-StepState -Key 'drive_access' -Status 'skipped' -Detail $driveStepDetail
+        Add-ProvisionLog "[Step 7] Network Drive Access: $driveStepDetail"
+    }
+    elseif ($isCloudOnly) {
+        $driveStepStatus = 'skipped'
+        $driveStepDetail = 'Cloud-only account (no on-prem AD user); FS01 network drive groups not applicable.'
+        Set-StepState -Key 'drive_access' -Status 'skipped' -Detail $driveStepDetail
+        Add-ProvisionLog "[Step 7] Network Drive Access: $driveStepDetail"
+    }
+    else {
+        Set-StepState -Key 'drive_access' -Status 'running' -Detail "Assigning $($validDriveSpecs.Count) allowlisted FS01 drive group(s) & verifying AD read-back..." -CurrentStage 'Step 7: Network Drive Access (AD GPO)'
+        try {
+            Import-Module ActiveDirectory -ErrorAction Stop
+            $adTarget = Get-ADUser -Identity $alias -Properties MemberOf -ErrorAction Stop
+            $preDnSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($dn in @($adTarget.MemberOf)) { if ($dn) { [void]$preDnSet.Add([string]$dn) } }
+
+            $expectedDns = New-Object 'System.Collections.Generic.List[hashtable]'
+            $addedLabels = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($spec in $validDriveSpecs) {
+                $grpObj = Get-ADGroup -Identity $spec.adGroup -ErrorAction Stop
+                $expectedDns.Add(@{ spec = $spec; dn = [string]$grpObj.DistinguishedName })
+                if (-not $preDnSet.Contains([string]$grpObj.DistinguishedName)) {
+                    Add-ADGroupMember -Identity $grpObj.DistinguishedName -Members $adTarget.SamAccountName -ErrorAction Stop
+                }
+                $addedLabels.Add("$($spec.letter) $($spec.label) [$($spec.adGroup)]")
+            }
+
+            $postAd    = Get-ADUser -Identity $alias -Properties MemberOf -ErrorAction Stop
+            $postDnSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($dn in @($postAd.MemberOf)) { if ($dn) { [void]$postDnSet.Add([string]$dn) } }
+
+            $missingGrps = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($ex in $expectedDns) {
+                if (-not $postDnSet.Contains($ex.dn)) { $missingGrps.Add("$($ex.spec.letter) $($ex.spec.label)") }
+            }
+
+            $driveVerified = ($missingGrps.Count -eq 0)
+            try {
+                $csvPath = Join-Path $script:LogDir 'DriveAccess-Audit.csv'
+                [pscustomobject]@{
+                    Timestamp      = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                    ExecutedBy     = Get-FirstNonEmptyString @($payload.executedByEmail, 'IT@keithteam.com')
+                    EmployeeName   = [string]$employeeName
+                    EmployeeEmail  = [string]$assignedEmail
+                    SamAccountName = [string]$adTarget.SamAccountName
+                    AddedDrives    = ($addedLabels -join '; ')
+                    RemovedDrives  = ''
+                    ApprovedBy     = if ($driveApprNote) { "Onboarding ($handoffId): $driveApprNote" } else { "Onboarding ($handoffId)" }
+                    Notes          = 'Assigned automatically during KEITH Portal Onboarding'
+                    Verified       = $driveVerified
+                } | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Append -Encoding UTF8
+            } catch {}
+
+            if ($driveVerified) {
+                $driveStepStatus = 'completed'
+                $driveStepDetail = "Verified in AD: $($addedLabels -join ', ')"
+                Set-StepState -Key 'drive_access' -Status 'completed' -Detail $driveStepDetail
+            } else {
+                $driveStepStatus = 'warning'
+                $driveStepDetail = "AD read-back missing: $($missingGrps -join ', ') (assigned: $($addedLabels -join ', '))"
+                Set-StepState -Key 'drive_access' -Status 'warning' -Detail $driveStepDetail
+            }
+            Add-ProvisionLog "[Step 7] Network Drive Access: [$driveStepStatus] $driveStepDetail"
+        }
+        catch {
+            $driveStepStatus = 'warning'
+            $driveStepDetail = "Non-blocking AD drive warning: $($_.Exception.Message)"
+            Set-StepState -Key 'drive_access' -Status 'warning' -Detail $driveStepDetail
+            Add-ProvisionLog "[Step 7] WARNING: Network Drive Access failed (non-blocking): $($_.Exception.Message)"
+        }
+    }
+    # ==========================================================================
+    #  STEP 8: IT Data Hub (Firebase) Sync & Verify (itdatahub only; non-blocking)
     # ==========================================================================
     $fbSyncStatus = 'skipped'
     $fbSyncDetail = 'Sync-KeithFirebaseDirectory.ps1 not found on KEITH-DC01.'
     $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
     if (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
-        Set-StepState -Key 'it_data_hub' -Status 'running' -Detail 'Writing new hire to IT Data Hub (Firebase) & running read-back verification...' -CurrentStage 'Step 7: IT Data Hub (Firebase) Sync & Verify'
+        Set-StepState -Key 'it_data_hub' -Status 'running' -Detail 'Writing new hire to IT Data Hub (Firebase) & running read-back verification...' -CurrentStage 'Step 8: IT Data Hub (Firebase) Sync & Verify'
         try {
             $fbLoc = if ($payload -and $payload.location) { [string]$payload.location }
                      elseif ($hrData -and $hrData.location) { [string]$hrData.location }
@@ -1934,9 +2044,9 @@ try {
         Set-StepState -Key 'it_data_hub' -Status 'skipped' -Detail $fbSyncDetail
     }
     # ==========================================================================
-    #  STEP 8: Finalize, Audit Log, DQ Completion Email & Cache Refresh
+    #  STEP 9: Finalize, Audit Log, DQ Completion Email & Cache Refresh
     # ==========================================================================
-    Set-StepState -Key 'finalize' -Status 'running' -Detail 'Writing audit log, sending completion email & refreshing caches...' -CurrentStage 'Step 8: Finalizing & Sending Notifications'
+    Set-StepState -Key 'finalize' -Status 'running' -Detail 'Writing audit log, sending completion email & refreshing caches...' -CurrentStage 'Step 9: Finalizing & Sending Notifications'
 
     # 7a. Append standard block to C:\PS\KeithNewUserLog.txt
     try {
@@ -1956,6 +2066,7 @@ License Bundle     : $licenseBundle ($licenseLabel)
 Teams Phone        : $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'None' })
 M365 Groups        : $(if ($m365Groups.Count -gt 0) { $m365Groups -join ', ' } else { 'None' })
 KEITH Engage       : $keithEngageDetail (KEITH-Only)
+Network Drives     : $driveStepDetail (KEITH-Only)
 IT Data Hub        : $fbSyncDetail (KEITH-Only)
 Distribution Lists : $(if ($distributionLists.Count -gt 0) { $distributionLists -join ', ' } else { 'None' })
 Shared Mailboxes   : $(if ($sharedMailboxes.Count -gt 0) { $sharedMailboxes -join ', ' } else { 'None' })
@@ -1977,7 +2088,7 @@ $stepSummaryLines
     $dqSent = $false
     try {
         $dqSteps = @(
-            foreach ($st in ($script:JobState.steps | Where-Object { $_.key -notin @('finalize', 'it_data_hub') })) {
+            foreach ($st in ($script:JobState.steps | Where-Object { $_.key -notin @('finalize', 'it_data_hub', 'drive_access') })) {
                 if ($st.key -eq 'groups') {
                     [pscustomobject]@{
                         key       = $st.key
@@ -2070,6 +2181,7 @@ $stepSummaryLines
                 @{ title = 'Employee';              value = "$employeeName ($assignedEmail)" }
                 @{ title = 'Role / Dept / Office';  value = "$title | $department | $office" }
                 @{ title = 'License / Phone';       value = "$licenseLabel | $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'No Teams Phone' })" }
+                @{ title = 'Network Drives';         value = "[$($driveStepStatus.ToUpper())] $driveStepDetail" }
                 @{ title = 'IT Data Hub (Firebase)'; value = "[$($fbSyncStatus.ToUpper())] $fbSyncDetail" }
             )
             Send-KeithLifecycleTeamsCard `
@@ -2127,6 +2239,8 @@ $stepSummaryLines
         dqEmailSent        = $dqSent
         keithEngageStatus  = $keithEngageStatus
         keithEngageDetail  = $keithEngageDetail
+        driveAccessStatus  = $driveStepStatus
+        driveAccessDetail  = $driveStepDetail
         itDataHubStatus    = $fbSyncStatus
         itDataHubDetail    = $fbSyncDetail
         executionLog       = @($script:LogBuffer.ToArray())
