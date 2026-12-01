@@ -20,7 +20,7 @@ export const KEITH_PALETTE = {
 export type PortalRole = 'HR' | 'IT';
 
 export type HrTabId = 'hr-new-hire' | 'hr-history' | 'profile-change' | 'temp-leave';
-export type ItTabId = 'it-queue' | 'offboard' | 'no-mfa' | 'it-history' | 'hr-form';
+export type ItTabId = 'it-queue' | 'offboard' | 'no-mfa' | 'drive-access' | 'it-history' | 'hr-form';
 export type PortalTabId = HrTabId | ItTabId;
 
 export interface PortalUser {
@@ -299,7 +299,7 @@ export interface ItPart2Input {
   mobileDevices?: MobileDeviceAsset[];
 }
 
-export type SubmissionWorkflowType = 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave';
+export type SubmissionWorkflowType = 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave' | 'DriveAccess';
 export type OnboardingSubmissionStatus =
   | 'SentForIT'
   | 'In Progress'

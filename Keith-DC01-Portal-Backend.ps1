@@ -1328,6 +1328,211 @@ function Get-KeithFilteredSubmissions {
 }
 
 # ==============================================================================
+# ==============================================================================
+#  IT-Only Active Directory Network Drive Access Manager (\\KEITH-FS01 / GPO)
+# ==============================================================================
+
+function Get-KeithDriveAccessAllowlist {
+    return @(
+        [ordered]@{
+            id = 'drive-a'; letter = 'A:'; label = 'FLLAirport'
+            path = '\\KEITH-FS01\FLLAirport'; adGroup = '07 WORK AUTHORIZATIONS Users'
+            ntfsRights = 'Modify'; sensitivity = 'standard'; approvalRequired = $false
+            approvalNote = ''; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-i'; letter = 'I:'; label = 'Accounting Data'
+            path = '\\KEITH-FS01\Accounting'; adGroup = 'Accounting Users'
+            ntfsRights = 'Modify'; sensitivity = 'sensitive'; approvalRequired = $true
+            approvalNote = 'Accounting / Finance approval required before granting.'; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-j'; letter = 'J:'; label = 'Accounts Payable'
+            path = '\\KEITH-FS01\AccountsPayable'; adGroup = 'Accounts Payable'
+            ntfsRights = 'Modify'; sensitivity = 'sensitive'; approvalRequired = $true
+            approvalNote = 'Accounting / AP approval required before granting.'; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-r'; letter = 'R:'; label = 'Corporate Documents'
+            path = '\\KEITH-FS01\KEITH Corporate Documents'; adGroup = 'KEITH Corporate Documents'
+            ntfsRights = 'Modify'; sensitivity = 'corporate'; approvalRequired = $false
+            approvalNote = ''; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-u'; letter = 'U:'; label = 'Home Folder'
+            path = '\\KEITH-FS01\Users\%Logonuser%'; adGroup = 'Home Folder Users'
+            ntfsRights = 'Per-User Folder'; sensitivity = 'standard'; approvalRequired = $false
+            approvalNote = ''; legacy = $false
+            note = 'Maps \\KEITH-FS01\Users\<username>. Ensure the user subfolder exists under \Users\.'
+        },
+        [ordered]@{
+            id = 'drive-v'; letter = 'V:'; label = 'Executive Team'
+            path = '\\KEITH-FS01\Private'; adGroup = 'Executive Team (Private Data Users)'
+            ntfsRights = 'Modify'; sensitivity = 'restricted'; approvalRequired = $true
+            approvalNote = 'STRICT: Access must be approved by Alex L or Dodie only.'; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-x'; letter = 'X:'; label = 'Human Resources'
+            path = '\\KEITH-FS01\KEITH Employee Files'; adGroup = 'KEITH Employee Files Users'
+            ntfsRights = 'Modify'; sensitivity = 'restricted'; approvalRequired = $true
+            approvalNote = 'STRICT: HR leadership approval required (Employee Files).'; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-y'; letter = 'Y:'; label = 'Finance'
+            path = '\\KEITH-FS01\Finance'; adGroup = 'Finance Users'
+            ntfsRights = 'Modify'; sensitivity = 'sensitive'; approvalRequired = $true
+            approvalNote = 'Finance leadership approval required before granting.'; legacy = $false; note = ''
+        },
+        [ordered]@{
+            id = 'drive-w-ro'; letter = 'W:'; label = '06 Invoicing (Read-Only)'
+            path = '\\KEITH-FS01\06INVOICING'; adGroup = '06 INVOICING Users RO'
+            ntfsRights = 'Read-Only'; sensitivity = 'standard'; approvalRequired = $false
+            approvalNote = ''; legacy = $true; note = 'Legacy share (0 active members).'
+        },
+        [ordered]@{
+            id = 'drive-w-rw'; letter = 'W:'; label = '06 Invoicing (Read/Write)'
+            path = '\\KEITH-FS01\06INVOICING'; adGroup = '06 INVOICING Users R-W'
+            ntfsRights = 'Modify'; sensitivity = 'standard'; approvalRequired = $false
+            approvalNote = ''; legacy = $true; note = 'Legacy share (0 active members).'
+        }
+    )
+}
+
+function Get-KeithStandardGpoDrives {
+    return @(
+        [ordered]@{ letter = 'H:'; label = '14-15-DFS';         path = '\\kaai.local\Data\14' },
+        [ordered]@{ letter = 'K:'; label = '13-DFS';            path = '\\kaai.local\Data\13' },
+        [ordered]@{ letter = 'L:'; label = 'Administration';    path = '\\KEITH-FS01\Administration' },
+        [ordered]@{ letter = 'M:'; label = '07';                path = '\\keith-fs01\07' },
+        [ordered]@{ letter = 'N:'; label = 'Misc Projects-DFS'; path = '\\kaai.local\Data\MiscProjects' },
+        [ordered]@{ letter = 'O:'; label = '08';                path = '\\keith-fs01\08' },
+        [ordered]@{ letter = 'P:'; label = '09';                path = '\\keith-fs01\09' },
+        [ordered]@{ letter = 'Q:'; label = '10-DFS';            path = '\\kaai.local\data\10' },
+        [ordered]@{ letter = 'S:'; label = '11-DFS';            path = '\\kaai.local\Data\11' },
+        [ordered]@{ letter = 'T:'; label = '12-DFS';            path = '\\kaai.local\Data\12' }
+    )
+}
+
+function Get-KeithDriveAccessCatalog {
+    Import-Module ActiveDirectory -ErrorAction Stop
+    $allowlist = Get-KeithDriveAccessAllowlist
+
+    $adUserByDn = @{}
+    Get-ADUser -Filter * -Properties DisplayName, Mail, UserPrincipalName, Title, Department, Enabled -ErrorAction Stop |
+        ForEach-Object { $adUserByDn[$_.DistinguishedName.ToLowerInvariant()] = $_ }
+
+    $outDrives = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($spec in $allowlist) {
+        $membersOut = New-Object 'System.Collections.Generic.List[object]'
+        try {
+            $grp = Get-ADGroup -Identity $spec.adGroup -Properties Members -ErrorAction Stop
+            foreach ($mDn in @($grp.Members)) {
+                $u = $adUserByDn[$mDn.ToLowerInvariant()]
+                if ($u) {
+                    $em = Get-KeithFirstString @($u.Mail, $u.UserPrincipalName)
+                    $membersOut.Add([ordered]@{
+                        samAccountName = [string]$u.SamAccountName
+                        displayName    = Get-KeithFirstString @($u.DisplayName, $u.Name, $u.SamAccountName)
+                        email          = [string]$em
+                        department     = [string]$u.Department
+                        title          = [string]$u.Title
+                        enabled        = [bool]$u.Enabled
+                    })
+                }
+            }
+        } catch {
+            Write-KeithBackendLog "[drive-access/catalog] Warning reading group '$($spec.adGroup)': $($_.Exception.Message)" -Level 'WARN'
+        }
+
+        $sortedMembers = @($membersOut | Sort-Object { $_.displayName })
+        $item = [ordered]@{}
+        foreach ($k in $spec.Keys) { $item[$k] = $spec[$k] }
+        $item['memberCount'] = $sortedMembers.Count
+        $item['members']     = $sortedMembers
+        $outDrives.Add($item)
+    }
+
+    return [ordered]@{
+        ok               = $true
+        refreshedAt      = (Get-Date).ToUniversalTime().ToString('o')
+        restrictedDrives = @($outDrives.ToArray())
+        standardDrives   = @(Get-KeithStandardGpoDrives)
+    }
+}
+
+function Resolve-KeithAdUserForDriveAccess {
+    param([string]$Email, [string]$Alias)
+    Import-Module ActiveDirectory -ErrorAction Stop
+
+    $cleanEmail = if ($Email) { $Email.Trim() } else { '' }
+    $cleanAlias = if ($Alias) { $Alias.Trim() } elseif ($cleanEmail -match '^([^@]+)@') { $Matches[1] } else { '' }
+
+    $adUser = $null
+    if ($cleanEmail) {
+        $eEsc = $cleanEmail.Replace("'", "''")
+        $adUser = Get-ADUser -Filter "UserPrincipalName -eq '$eEsc' -or Mail -eq '$eEsc'" `
+            -Properties DisplayName, Mail, UserPrincipalName, SamAccountName, Title, Department, Enabled, MemberOf -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    if (-not $adUser -and $cleanAlias) {
+        $aEsc = $cleanAlias.Replace("'", "''")
+        $adUser = Get-ADUser -Filter "SamAccountName -eq '$aEsc'" `
+            -Properties DisplayName, Mail, UserPrincipalName, SamAccountName, Title, Department, Enabled, MemberOf -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+    }
+    return $adUser
+}
+
+function Get-KeithAdUserDriveAccess {
+    param([string]$Email, [string]$Alias)
+    $adUser = Resolve-KeithAdUserForDriveAccess -Email $Email -Alias $Alias
+    if (-not $adUser) {
+        return [ordered]@{
+            ok             = $true
+            foundInAd      = $false
+            isCloudOnly    = $true
+            email          = $Email
+            assignedGroups = @()
+        }
+    }
+
+    $memberOfSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dn in @($adUser.MemberOf)) { if ($dn) { [void]$memberOfSet.Add($dn) } }
+
+    $assigned = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($spec in (Get-KeithDriveAccessAllowlist)) {
+        try {
+            $g = Get-ADGroup -Identity $spec.adGroup -ErrorAction Stop
+            if ($memberOfSet.Contains($g.DistinguishedName)) {
+                $assigned.Add($spec.adGroup)
+            }
+        } catch {}
+    }
+
+    $elevated = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($elevName in @('All Access Users', 'Domain Admins', 'Keith IT Admins')) {
+        try {
+            $eg = Get-ADGroup -Identity $elevName -ErrorAction Stop
+            if ($memberOfSet.Contains($eg.DistinguishedName)) { $elevated.Add($elevName) }
+        } catch {}
+    }
+
+    return [ordered]@{
+        ok             = $true
+        foundInAd      = $true
+        isCloudOnly    = $false
+        enabled        = [bool]$adUser.Enabled
+        samAccountName = [string]$adUser.SamAccountName
+        displayName    = Get-KeithFirstString @($adUser.DisplayName, $adUser.Name, $adUser.SamAccountName)
+        email          = Get-KeithFirstString @($adUser.Mail, $adUser.UserPrincipalName, $Email)
+        department     = [string]$adUser.Department
+        title          = [string]$adUser.Title
+        assignedGroups = @($assigned.ToArray())
+        elevatedGroups = @($elevated.ToArray())
+        homeFolderPath = "\\KEITH-FS01\Users\$($adUser.SamAccountName)"
+    }
+}
+
 #  Rule 1 / Rule 2 Alias Collision Engine (AD + Entra ID + Exchange Online)
 # ==============================================================================
 
@@ -3906,6 +4111,227 @@ function Invoke-KeithPortalApiRoute {
     if ($method -eq 'OPTIONS' -and $path -like '/api/*') {
         Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true } -StatusCode 204
         return $true
+    }
+
+    # 0c. IT-Only Network Drive Access Catalog (GET /api/drive-access/catalog)
+    if ($method -eq 'GET' -and $path -eq '/api/drive-access/catalog') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may view Network Drive Access.' } -StatusCode 403
+            return $true
+        }
+        try {
+            $cat = Get-KeithDriveAccessCatalog
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject $cat -StatusCode 200
+            return $true
+        } catch {
+            Write-KeithBackendLog "[drive-access/catalog] Error: $($_.Exception.Message)" -Level 'ERROR'
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+            return $true
+        }
+    }
+
+    # 0d. IT-Only Network Drive Access User Lookup (GET /api/drive-access/user?email=...&alias=...)
+    if ($method -eq 'GET' -and $path -eq '/api/drive-access/user') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may query user drive access.' } -StatusCode 403
+            return $true
+        }
+        $qEmail = [string]$Request.QueryString['email']
+        $qAlias = [string]$Request.QueryString['alias']
+        if ([string]::IsNullOrWhiteSpace($qEmail) -and [string]::IsNullOrWhiteSpace($qAlias)) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Query parameter email or alias is required.' } -StatusCode 400
+            return $true
+        }
+        try {
+            $uRes = Get-KeithAdUserDriveAccess -Email $qEmail -Alias $qAlias
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject $uRes -StatusCode 200
+            return $true
+        } catch {
+            Write-KeithBackendLog "[drive-access/user] Error for '$qEmail': $($_.Exception.Message)" -Level 'ERROR'
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+            return $true
+        }
+    }
+
+    # 0e. IT-Only Network Drive Access Update (POST /api/drive-access/update — Hard Allowlist + Verification + Audit)
+    if ($method -eq 'POST' -and $path -eq '/api/drive-access/update') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may modify Network Drive Access.' } -StatusCode 403
+            return $true
+        }
+        $body = Read-KeithHttpBodyJson -Request $Request
+        if (-not $body) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Missing JSON request body.' } -StatusCode 400
+            return $true
+        }
+
+        $targetEmail = Get-KeithFirstString @($body.email)
+        $targetAlias = Get-KeithFirstString @($body.alias)
+        $approvedBy  = Get-KeithFirstString @($body.approvedBy)
+        $notes       = Get-KeithFirstString @($body.notes)
+        $isDryRun    = [bool]$body.isDryRun
+        $reqGroups   = @($body.targetGroups | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+
+        $allowlist   = Get-KeithDriveAccessAllowlist
+        $allowByName = @{}
+        foreach ($sp in $allowlist) { $allowByName[$sp.adGroup.ToLowerInvariant()] = $sp }
+
+        $targetCanon = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($rg in $reqGroups) {
+            $k = ([string]$rg).Trim().ToLowerInvariant()
+            if (-not $allowByName.ContainsKey($k)) {
+                Write-KeithBackendLog "[drive-access/update] BLOCKED non-allowlisted group '$rg' requested by $callerEmail." -Level 'WARN'
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "Group '$rg' is not an approved Network Drive security group." } -StatusCode 400
+                return $true
+            }
+            [void]$targetCanon.Add($allowByName[$k].adGroup)
+        }
+
+        try {
+            $adUser = Resolve-KeithAdUserForDriveAccess -Email $targetEmail -Alias $targetAlias
+            if (-not $adUser) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "No on-premises Active Directory account found for '$targetEmail' (Cloud-Only M365 user)." } -StatusCode 404
+                return $true
+            }
+            if (-not [bool]$adUser.Enabled) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = "AD account '$($adUser.SamAccountName)' is disabled; drive changes are blocked." } -StatusCode 400
+                return $true
+            }
+
+            $currentState = Get-KeithAdUserDriveAccess -Email $targetEmail -Alias $adUser.SamAccountName
+            $curSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($cg in @($currentState.assignedGroups)) { [void]$curSet.Add($cg) }
+
+            $toAdd    = @($allowlist | Where-Object { $targetCanon.Contains($_.adGroup) -and -not $curSet.Contains($_.adGroup) })
+            $toRemove = @($allowlist | Where-Object { -not $targetCanon.Contains($_.adGroup) -and $curSet.Contains($_.adGroup) })
+
+            if ($toAdd.Count -eq 0 -and $toRemove.Count -eq 0) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject ([ordered]@{
+                    ok             = $true
+                    noChanges      = $true
+                    isDryRun       = $isDryRun
+                    verified       = $true
+                    assignedGroups = @($currentState.assignedGroups)
+                }) -StatusCode 200
+                return $true
+            }
+
+            $sensitiveAdded = @($toAdd | Where-Object { [bool]$_.approvalRequired })
+            if ($sensitiveAdded.Count -gt 0 -and [string]::IsNullOrWhiteSpace($approvedBy)) {
+                $names = ($sensitiveAdded | ForEach-Object { "$($_.letter) $($_.label)" }) -join ', '
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{
+                    ok    = $false
+                    error = "Approval name is required before granting access to sensitive drive(s): $names."
+                } -StatusCode 400
+                return $true
+            }
+
+            $logLines = New-Object 'System.Collections.Generic.List[string]'
+            $nowIso   = (Get-Date).ToUniversalTime().ToString('o')
+            $handoff  = "DRV-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$($adUser.SamAccountName.ToUpperInvariant())"
+
+            if ($isDryRun) {
+                $logLines.Add("[$nowIso] DRY-RUN by $callerEmail for $($adUser.DisplayName) ($($adUser.SamAccountName))")
+                foreach ($a in $toAdd)    { $logLines.Add("[DRY-RUN] WOULD ADD '$($adUser.SamAccountName)' -> '$($a.adGroup)' ($($a.letter) $($a.label))") }
+                foreach ($r in $toRemove) { $logLines.Add("[DRY-RUN] WOULD REMOVE '$($adUser.SamAccountName)' <- '$($r.adGroup)' ($($r.letter) $($r.label))") }
+                if ($approvedBy) { $logLines.Add("[DRY-RUN] Approved By: $approvedBy") }
+                if ($notes)      { $logLines.Add("[DRY-RUN] Notes: $notes") }
+                $verified      = $true
+                $finalAssigned = @($targetCanon | ForEach-Object { [string]$_ })
+            } else {
+                $logLines.Add("[$nowIso] LIVE AD UPDATE by $callerEmail for $($adUser.DisplayName) ($($adUser.SamAccountName))")
+                foreach ($a in $toAdd) {
+                    Add-ADGroupMember -Identity $a.adGroup -Members $adUser.SamAccountName -ErrorAction Stop
+                    $logLines.Add("[LIVE] ADDED '$($adUser.SamAccountName)' -> '$($a.adGroup)' ($($a.letter) $($a.label))")
+                }
+                foreach ($r in $toRemove) {
+                    Remove-ADGroupMember -Identity $r.adGroup -Members $adUser.SamAccountName -Confirm:$false -ErrorAction Stop
+                    $logLines.Add("[LIVE] REMOVED '$($adUser.SamAccountName)' <- '$($r.adGroup)' ($($r.letter) $($r.label))")
+                }
+
+                $postState     = Get-KeithAdUserDriveAccess -Email $targetEmail -Alias $adUser.SamAccountName
+                $finalAssigned = @($postState.assignedGroups)
+                $postSet       = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                foreach ($pg in $finalAssigned) { [void]$postSet.Add($pg) }
+
+                $verified = $true
+                foreach ($a in $toAdd)    { if (-not $postSet.Contains($a.adGroup)) { $verified = $false; $logLines.Add("[VERIFY FAIL] Missing expected group '$($a.adGroup)'") } }
+                foreach ($r in $toRemove) { if ($postSet.Contains($r.adGroup))      { $verified = $false; $logLines.Add("[VERIFY FAIL] Group still present '$($r.adGroup)'") } }
+                if ($verified) { $logLines.Add("[VERIFY PASS] Confirmed live AD group memberships on KEITH-DC01.") }
+
+                $csvDir  = "C:\PS\Logs"
+                if (-not (Test-Path -LiteralPath $csvDir)) { New-Item -ItemType Directory -Path $csvDir -Force | Out-Null }
+                $csvPath = Join-Path $csvDir "DriveAccess-Audit.csv"
+                $csvRow  = [pscustomobject]@{
+                    Timestamp      = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                    ExecutedBy     = $callerEmail
+                    EmployeeName   = Get-KeithFirstString @($adUser.DisplayName, $body.employeeName)
+                    EmployeeEmail  = Get-KeithFirstString @($adUser.Mail, $adUser.UserPrincipalName, $targetEmail)
+                    SamAccountName = $adUser.SamAccountName
+                    AddedDrives    = (($toAdd | ForEach-Object { "$($_.letter) $($_.label) [$($_.adGroup)]" }) -join '; ')
+                    RemovedDrives  = (($toRemove | ForEach-Object { "$($_.letter) $($_.label) [$($_.adGroup)]" }) -join '; ')
+                    ApprovedBy     = $approvedBy
+                    Notes          = $notes
+                    Verified       = $verified
+                }
+                $csvRow | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Append -Encoding UTF8
+            }
+
+            $addText = if ($toAdd.Count -gt 0)    { 'Added: ' + (($toAdd | ForEach-Object { "$($_.letter) $($_.label)" }) -join ', ') } else { '' }
+            $remText = if ($toRemove.Count -gt 0) { 'Removed: ' + (($toRemove | ForEach-Object { "$($_.letter) $($_.label)" }) -join ', ') } else { '' }
+            $appText = if ($approvedBy)           { "Approved by: $approvedBy" } else { '' }
+            $noteTxt = if ($notes)                { "Notes: $notes" } else { '' }
+            $summary = (@($addText, $remText, $appText, $noteTxt) | Where-Object { $_ }) -join ' | '
+
+            $auditRec = [ordered]@{
+                handoffId        = $handoff
+                workflowType     = 'DriveAccess'
+                isDryRun         = $isDryRun
+                createdAt        = $nowIso
+                updatedAt        = $nowIso
+                completedAt      = $nowIso
+                submittedByName  = $callerEmail
+                submittedByEmail = $callerEmail
+                executedByName   = $callerEmail
+                executedByEmail  = $callerEmail
+                status           = 'Completed'
+                employeeName     = Get-KeithFirstString @($adUser.DisplayName, $body.employeeName, $adUser.SamAccountName)
+                assignedEmail    = Get-KeithFirstString @($adUser.Mail, $adUser.UserPrincipalName, $targetEmail)
+                title            = Get-KeithFirstString @($adUser.Title, $body.title, '')
+                department       = Get-KeithFirstString @($adUser.Department, $body.department, '')
+                location         = Get-KeithFirstString @($body.location, '')
+                transitionNotes  = $summary
+                executionLog     = @($logLines.ToArray())
+            }
+            $existing = Read-KeithSubmissionsLedger
+            $updated  = @($auditRec) + @($existing | Where-Object { $_.handoffId -ne $handoff })
+            Write-KeithSubmissionsLedger -Records $updated
+
+            Write-KeithBackendLog "[drive-access/update] $($adUser.SamAccountName) (DryRun=$isDryRun, Verified=$verified): $summary"
+
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject ([ordered]@{
+                ok             = $true
+                isDryRun       = $isDryRun
+                noChanges      = $false
+                verified       = $verified
+                handoffId      = $handoff
+                added          = @($toAdd | ForEach-Object { [ordered]@{ letter = $_.letter; label = $_.label; adGroup = $_.adGroup } })
+                removed        = @($toRemove | ForEach-Object { [ordered]@{ letter = $_.letter; label = $_.label; adGroup = $_.adGroup } })
+                assignedGroups = $finalAssigned
+                executionLog   = @($logLines.ToArray())
+            }) -StatusCode 200
+            return $true
+        } catch {
+            Write-KeithBackendLog "[drive-access/update] Error: $($_.Exception.Message)" -Level 'ERROR'
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+            return $true
+        }
     }
 
     # 0a. Live No-MFA Staging Group Sync (GET /api/no-mfa/members — Fast <500ms direct Graph query)

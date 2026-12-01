@@ -45,6 +45,7 @@ import {
   type OnboardOptionsResponse,
 } from './components/KeithOnboardPanel';
 import NoMfaStagingView from './components/NoMfaStagingView';
+import DriveAccessView from './components/DriveAccessView';
 import PortalSidebar from './components/PortalSidebar';
 import ProfileChangeWorkspace, { type LifecycleDirectoryUser } from './components/ProfileChangeWorkspace';
 import TempLeaveWorkspace from './components/TempLeaveWorkspace';
@@ -157,6 +158,8 @@ function getViewContextMeta(
       return { section: 'IT OPERATIONS', title: 'Employee Offboarding' };
     case 'no-mfa':
       return { section: 'IT OPERATIONS', title: 'No-MFA PC Staging' };
+    case 'drive-access':
+      return { section: 'IT OPERATIONS', title: 'Network Drive Access' };
     case 'it-history':
       return { section: 'GOVERNANCE', title: 'Audit Ledger & History' };
   }
@@ -312,6 +315,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
     if (raw === 'temp-leave') return 'temp-leave';
     if (raw === 'offboard') return 'offboard';
     if (raw === 'no-mfa') return 'no-mfa';
+    if (raw === 'drive-access') return 'drive-access';
     return 'it-queue';
   };
 
@@ -666,7 +670,8 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
       activeTab === 'profile-change' ||
       activeTab === 'temp-leave' ||
       activeTab === 'offboard' ||
-      activeTab === 'no-mfa');
+      activeTab === 'no-mfa' ||
+      activeTab === 'drive-access');
 
   const isOffboardView = effectiveRole === 'IT' && activeTab === 'offboard';
   const displayedContextRunMode: OffboardRunMode = isPart2DryRunLocked ? 'DryRun' : itRunMode;
@@ -967,6 +972,16 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
               statusBanner={noMfaBanner}
               onRefresh={handleRefreshNoMfaMembers}
               onActivateMfa={handleActivateMfa}
+            />
+          )}
+
+          {/* IT OPERATIONS — Network Drive Access (Rendered ONLY when effectiveRole === 'IT') */}
+          {effectiveRole === 'IT' && activeTab === 'drive-access' && (
+            <DriveAccessView
+              usersList={directory}
+              currentUser={currentUser}
+              runMode={itRunMode}
+              onAuditRecorded={() => void refreshSubmissions()}
             />
           )}
 

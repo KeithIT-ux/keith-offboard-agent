@@ -115,7 +115,7 @@ export default function SubmissionHistoryView({
 }: SubmissionHistoryViewProps) {
   const effectiveViewerRole: PortalRole = viewerRole ?? mode;
   const [search, setSearch] = useState('');
-  const [workflowFilter, setWorkflowFilter] = useState<'ALL' | 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave'>('ALL');
+  const [workflowFilter, setWorkflowFilter] = useState<'ALL' | 'Onboarding' | 'Offboarding' | 'ProfileChange' | 'TempLeave' | 'DriveAccess'>('ALL');
   const [showDryRuns, setShowDryRuns] = useState(false);
   const [copiedEmailId, setCopiedEmailId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -574,7 +574,7 @@ export default function SubmissionHistoryView({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gray-200 bg-white px-5 py-3.5 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-xl bg-gray-100 p-1 text-xs font-semibold">
-              {(['ALL', 'Onboarding', 'Offboarding', 'ProfileChange', 'TempLeave'] as const).map((f) => (
+              {(['ALL', 'Onboarding', 'Offboarding', 'ProfileChange', 'TempLeave', 'DriveAccess'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -583,7 +583,7 @@ export default function SubmissionHistoryView({
                     workflowFilter === f ? 'bg-[#4C4256] text-white shadow-xs' : 'text-gray-600 hover:text-[#4C4256]'
                   }`}
                 >
-                  {f === 'ALL' ? 'All Workflows' : f === 'ProfileChange' ? 'Profile Change' : f === 'TempLeave' ? 'Temp Leave' : f}
+                  {f === 'ALL' ? 'All Workflows' : f === 'ProfileChange' ? 'Profile Change' : f === 'TempLeave' ? 'Temp Leave' : f === 'DriveAccess' ? 'Drive Access' : f}
                 </button>
               ))}
             </div>

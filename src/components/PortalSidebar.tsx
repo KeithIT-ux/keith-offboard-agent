@@ -11,6 +11,7 @@
 import {
   CalendarCheck2,
   ClipboardList,
+  HardDrive,
   Lock,
   LogOut,
   PanelLeftClose,
@@ -106,6 +107,11 @@ export default function PortalSidebar({
       icon: ShieldCheck,
       badge: noMfaStagingCount,
       badgeTone: 'emerald',
+    },
+    {
+      id: 'drive-access',
+      label: 'Network Drive Access',
+      icon: HardDrive,
     },
   ];
 
