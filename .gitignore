@@ -31,3 +31,6 @@ OffboardReport_*.html
 Thumbs.db
 users.json
 KeithNewUserLog.txt
+*firebase*.json
+*secret-cortex*.json
+.backups/
