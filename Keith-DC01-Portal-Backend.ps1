@@ -5040,8 +5040,37 @@ function Invoke-KeithPortalApiRoute {
                 $rec.mobileDevices = ConvertTo-KeithSanitizedMobileDevices -Devices @($rec.mobileDevices)
             }
         }
-        $existing = Read-KeithSubmissionsLedger
-        $updated = @($rec) + @($existing | Where-Object { $_.handoffId -ne $rec.handoffId })
+        $existing   = @(Read-KeithSubmissionsLedger)
+        $recJobId   = if ($rec.PSObject.Properties.Name -contains 'jobId' -and $rec.jobId) { [string]$rec.jobId } else { [string]$rec.handoffId }
+        $recIsDry   = if ($rec.PSObject.Properties.Name -contains 'isDryRun') { [bool]$rec.isDryRun } else { $false }
+        $priorMatch = $existing | Where-Object {
+            ($_.handoffId -eq $rec.handoffId) -or
+            ($recJobId -and $_.PSObject.Properties.Name -contains 'jobId' -and $_.jobId -eq $recJobId) -or
+            ([string]$rec.workflowType -eq 'Offboarding' -and -not $recIsDry -and [string]$_.workflowType -eq 'Offboarding' -and -not [bool]$_.isDryRun -and [string]$_.assignedEmail -ieq [string]$rec.assignedEmail -and $_.completedAt -and (
+                try { [Math]::Abs(([datetime]::Parse([string]$_.completedAt).ToUniversalTime() - (Get-Date).ToUniversalTime()).TotalMinutes) -lt 20 } catch { $false }
+            ))
+        } | Select-Object -First 1
+
+        if ($priorMatch -and [string]$rec.workflowType -eq 'Offboarding') {
+            # Preserve server-verified Stage 10 fields so browser POST enriches rather than overwrites or duplicates
+            foreach ($k in @('jobId', 'dqEmailHtml', 'dqEmailSent', 'itDataHubStatus', 'itDataHubDetail')) {
+                $hasPrior = ($priorMatch.PSObject.Properties.Name -contains $k) -and ($null -ne $priorMatch.$k) -and (-not [string]::IsNullOrWhiteSpace([string]$priorMatch.$k))
+                $hasRec   = ($rec.PSObject.Properties.Name -contains $k) -and ($null -ne $rec.$k) -and (-not [string]::IsNullOrWhiteSpace([string]$rec.$k))
+                if ($hasPrior -and ($k -in @('jobId', 'dqEmailHtml', 'dqEmailSent', 'itDataHubStatus', 'itDataHubDetail') -or -not $hasRec)) {
+                    $rec | Add-Member -NotePropertyName $k -NotePropertyValue $priorMatch.$k -Force
+                }
+            }
+            if ($priorMatch.PSObject.Properties.Name -contains 'executionLog' -and @($priorMatch.executionLog).Count -gt @($rec.executionLog).Count) {
+                $rec | Add-Member -NotePropertyName executionLog -NotePropertyValue @($priorMatch.executionLog) -Force
+            }
+        }
+
+        $updated = @($rec) + @($existing | Where-Object {
+            if ($priorMatch -and $_.handoffId -eq $priorMatch.handoffId) { return $false }
+            if ($_.handoffId -eq $rec.handoffId) { return $false }
+            if ($recJobId -and $_.PSObject.Properties.Name -contains 'jobId' -and $_.jobId -eq $recJobId) { return $false }
+            return $true
+        })
         Write-KeithSubmissionsLedger -Records $updated
         Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; record = $rec } -StatusCode 200
         return $true

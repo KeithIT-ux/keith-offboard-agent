@@ -876,7 +876,92 @@ try {
             Set-OffboardStage -StageNumber $s -Status 'skipped' -Detail 'CancelScheduled request completed.' -NoLogLine
         }
         $doneIso = (Get-Date).ToUniversalTime().ToString('o')
-        $script:JobPayload.status       = 'completed'
+        # 9f. Close-Tab Hardening: Persist branded Offboarding receipt directly to C:\PS\Logs\submissions.json
+    if ($Action -ne 'CancelScheduled') {
+        try {
+            $subsPath    = 'C:\PS\Logs\submissions.json'
+            $mutex       = New-Object System.Threading.Mutex($false, 'Global\KeithPortalSubmissionsLedgerMutex')
+            $hasLock     = $false
+            try {
+                $hasLock = $mutex.WaitOne(15000)
+                $existingSubs = @()
+                if (Test-Path -LiteralPath $subsPath -PathType Leaf) {
+                    $rawSubs = [System.IO.File]::ReadAllText($subsPath, [System.Text.Encoding]::UTF8)
+                    if (-not [string]::IsNullOrWhiteSpace($rawSubs)) {
+                        $parsedSubs = $rawSubs | ConvertFrom-Json
+                        $existingSubs = @($parsedSubs)
+                    }
+                }
+
+                $execMap = @{
+                    'denglish@keithteam.com' = 'Doyle English'
+                    'amorales@keithteam.com' = 'Alexis Morales'
+                    'dbrown@keithteam.com'   = "D'Angelo Brown"
+                }
+                $subEmailKey = ([string]$SubmittedBy).Trim().ToLowerInvariant()
+                $execDisplay = if ($execMap.ContainsKey($subEmailKey)) { $execMap[$subEmailKey] } else { [string]$SubmittedBy }
+
+                $delArr = @()
+                if (-not [string]::IsNullOrWhiteSpace($delegateSummary)) {
+                    $delArr = @($delegateSummary -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                }
+                $fwdVal = if (-not [string]::IsNullOrWhiteSpace($ForwardToAlias)) { [string]$ForwardToAlias } else { '' }
+                $syncVar = Get-Variable -Name 'syncLabel' -ErrorAction SilentlyContinue
+                $locLabel = if ($syncVar -and [string]$syncVar.Value -match 'Cloud') { 'Cloud Only' } else { 'AD & Entra Hybrid' }
+                $fbVar = Get-Variable -Name 'fbOffSummary' -ErrorAction SilentlyContinue
+                $fbDetailStr = if ($fbVar -and $fbVar.Value) { [string]$fbVar.Value } else { 'Skipped / N/A' }
+                $fbStatVar = Get-Variable -Name 'fbOffStatus' -ErrorAction SilentlyContinue
+                $fbStatusStr = if ($fbStatVar -and $fbStatVar.Value) { [string]$fbStatVar.Value } else { 'completed' }
+
+                $serverReceipt = [ordered]@{
+                    handoffId            = $SafeJobId
+                    jobId                = $SafeJobId
+                    workflowType         = 'Offboarding'
+                    isDryRun             = $false
+                    createdAt            = $script:StartedAtIso
+                    updatedAt            = $doneIso
+                    completedAt          = $doneIso
+                    submittedByName      = $execDisplay
+                    submittedByEmail     = [string]$SubmittedBy
+                    executedByName       = $execDisplay
+                    executedByEmail      = [string]$SubmittedBy
+                    status               = $finalState
+                    employeeName         = [string]$EmployeeDisplayName
+                    assignedEmail        = [string]$TargetEmail
+                    title                = if ($userTitle) { [string]$userTitle } else { 'Employee' }
+                    department           = if ($userDept) { [string]$userDept } else { 'KEITH' }
+                    location             = $locLabel
+                    dqEmailSent          = [bool]$dqSent
+                    dqEmailHtml          = if ($dqExternalHtml) { [string]$dqExternalHtml } else { '' }
+                    executionLog         = @($script:LinesBuffer.ToArray())
+                    offboardAction       = [string]$Action
+                    offboardBackupAction = [string]$M365BackupAction
+                    offboardDelegates    = @($delArr)
+                    offboardForwardTo    = $fwdVal
+                    itDataHubStatus      = $fbStatusStr
+                    itDataHubDetail      = $fbDetailStr
+                }
+
+                $filteredSubs = @($existingSubs | Where-Object {
+                    if ($_.handoffId -eq $SafeJobId) { return $false }
+                    if ($_.PSObject.Properties.Name -contains 'jobId' -and $_.jobId -eq $SafeJobId) { return $false }
+                    return $true
+                })
+                $nextSubs = @($serverReceipt) + $filteredSubs
+                $subsJson = ConvertTo-Json -InputObject $nextSubs -Depth 12
+                Write-AtomicUtf8File -Path $subsPath -Content $subsJson
+                Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'Persisted branded Offboarding receipt to C:\PS\Logs\submissions.json (Close-Tab Hardening).'
+            }
+            finally {
+                if ($hasLock) { try { $mutex.ReleaseMutex() } catch {} }
+                $mutex.Dispose()
+            }
+        }
+        catch {
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Server-side Audit Ledger note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+        }
+    }
+    $script:JobPayload.status       = 'completed'
         $script:JobPayload.state        = 'Completed'
         $script:JobPayload.completedAt  = $doneIso
         $script:JobPayload.currentStage = $msg
