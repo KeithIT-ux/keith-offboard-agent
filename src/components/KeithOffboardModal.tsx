@@ -1593,6 +1593,17 @@ function loadPersistedLiveOffboardJob(): PersistedLiveOffboardJob | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedLiveOffboardJob>;
     if (!parsed || typeof parsed !== 'object' || !parsed.remoteJobId) return null;
+    // Never resurrect terminal (Completed/Failed) or stale (>60m) jobs from localStorage
+    const isTerminal =
+      parsed.state === 'Completed' ||
+      parsed.state === 'CompletedWithWarnings' ||
+      parsed.state === 'Failed';
+    const startedMs = parsed.startedAt ? Date.parse(String(parsed.startedAt)) : NaN;
+    const isStale = !Number.isNaN(startedMs) && Date.now() - startedMs > 60 * 60 * 1000;
+    if (isTerminal || isStale) {
+      window.localStorage.removeItem(KEITH_ACTIVE_LIVE_OFFBOARD_KEY);
+      return null;
+    }
     return {
       remoteJobId: String(parsed.remoteJobId),
       localJobId: String(parsed.localJobId || parsed.remoteJobId),
@@ -1626,7 +1637,7 @@ function loadPersistedLiveOffboardJob(): PersistedLiveOffboardJob | null {
 
 function savePersistedLiveOffboardJob(job: PersistedLiveOffboardJob | null) {
   try {
-    if (!job) {
+    if (!job || job.state !== 'Running') {
       window.localStorage.removeItem(KEITH_ACTIVE_LIVE_OFFBOARD_KEY);
     } else {
       window.localStorage.setItem(KEITH_ACTIVE_LIVE_OFFBOARD_KEY, JSON.stringify(job));
@@ -4824,6 +4835,9 @@ function OffboardDialog({
                     savePersistedLiveOffboardJob(null);
                     setLiveOffboardJob(null);
                     setLiveOffboardPollError(null);
+                    setRun(null);
+                    setFormCompleted(false);
+                    setNotice(null);
                   }}
                 />
               </div>
@@ -5312,7 +5326,7 @@ function OffboardDialog({
                       liveOffboardJob.steps.find((s) => s.status === 'running') ??
                       [...liveOffboardJob.steps].reverse().find((s) => s.status !== 'pending') ??
                       liveOffboardJob.steps[0];
-                    return `Step ${activeStage?.n ?? 1} of 9 · ${liveOffboardJob.currentStage}`;
+                    return `Step ${activeStage?.n ?? 1} of ${liveOffboardJob.steps.length} · ${liveOffboardJob.currentStage}`;
                   })()
                 ) : run?.runMode === 'LiveWebhook' ? (
                   `Step ${Math.min(runProgress + 1, 9)} of 9 · ${run.live?.message || 'Executing offboarding actions…'}`
