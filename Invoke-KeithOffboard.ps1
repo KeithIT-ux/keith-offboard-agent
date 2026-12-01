@@ -570,7 +570,7 @@ function Save-OffboardJobStatus {
 
 function Set-OffboardStage {
     param(
-        [Parameter(Mandatory)][ValidateRange(1, 9)][int]$StageNumber,
+        [Parameter(Mandatory)][ValidateRange(1, 10)][int]$StageNumber,
         [Parameter(Mandatory)][ValidateSet('running', 'completed', 'warning', 'skipped', 'failed')][string]$Status,
         [Parameter(Mandatory)][string]$Detail,
         [switch]$NoLogLine
@@ -596,7 +596,7 @@ function Set-OffboardStage {
 
 function Add-StageLogLine {
     param(
-        [Parameter(Mandatory)][ValidateRange(1, 9)][int]$StageNumber,
+        [Parameter(Mandatory)][ValidateRange(1, 10)][int]$StageNumber,
         [ValidateSet('RUNNING', 'COMPLETED', 'WARNING', 'SKIPPED', 'FAILED')][string]$Tag = 'RUNNING',
         [Parameter(Mandatory)][string]$Message
     )

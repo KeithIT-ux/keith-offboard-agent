@@ -1905,7 +1905,7 @@ function LiveOffboardingStatusPanel({
         <div>
           <div className="mb-1.5 flex items-center justify-between text-[11px] text-gray-500">
             <span>
-              {finishedCount} of 9 offboarding stages finished
+              {finishedCount} of {steps.length} offboarding stages finished
               {job.state === 'Running' ? ' · Auto-polling KEITH-DC01 every 3s' : ''}
             </span>
             <span className="font-mono font-bold text-[#4C4256]">{progressPct}%</span>
