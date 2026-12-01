@@ -42,7 +42,7 @@ export interface LifecycleDirectoryUser {
 interface LifecycleJobStage {
   id: string;
   label: string;
-  status: 'pending' | 'running' | 'completed' | 'error';
+  status: 'pending' | 'running' | 'completed' | 'error' | 'warning';
   detail: string;
 }
 
@@ -1190,7 +1190,7 @@ export default function ProfileChangeWorkspace({
             )}
           </div>
 
-          {/* Live 5-Stage Verification Progress */}
+          {/* Live 6-Stage Verification Progress */}
           {activeJob && (
             <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-2xs">
               <div className="mb-3 flex items-center justify-between">
@@ -1233,8 +1233,10 @@ export default function ProfileChangeWorkspace({
                         ? 'border-[#327864]/30 bg-[#327864]/5'
                         : st.status === 'running'
                           ? 'border-[#536E83]/40 bg-[#536E83]/5'
-                          : st.status === 'error'
-                            ? 'border-[#FC8473] bg-[#FC8473]/10'
+                          : st.status === 'warning'
+                            ? 'border-amber-300 bg-amber-50/70'
+                            : st.status === 'error'
+                              ? 'border-[#FC8473] bg-[#FC8473]/10'
                             : 'border-gray-100 bg-gray-50'
                     }`}
                   >

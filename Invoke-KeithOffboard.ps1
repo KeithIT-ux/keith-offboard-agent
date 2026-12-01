@@ -537,7 +537,8 @@ $script:Steps = @(
     [ordered]@{ n = 6; key = 'teams_phone';       label = 'Teams Phone & Voice Policy';          status = 'pending'; detail = 'Queued' }
     [ordered]@{ n = 7; key = 'groups_cleanup';    label = 'Security, M365 Groups & DLs';         status = 'pending'; detail = 'Queued' }
     [ordered]@{ n = 8; key = 'mail_routing';      label = 'Auto-Reply, Forwarding & Delegates';  status = 'pending'; detail = 'Queued' }
-    [ordered]@{ n = 9; key = 'licenses_dq';       label = 'GAL Hide, Licenses & DQ Email';       status = 'pending'; detail = 'Queued' }
+    [ordered]@{ n = 9;  key = 'it_data_hub';       label = 'IT Data Hub (Firebase) Move & Verify'; status = 'pending'; detail = 'Queued' }
+    [ordered]@{ n = 10; key = 'licenses_dq';       label = 'GAL Hide, Licenses & DQ/IT Emails';    status = 'pending'; detail = 'Queued' }
 )
 
 $script:JobPayload = [ordered]@{
@@ -549,7 +550,7 @@ $script:JobPayload = [ordered]@{
     m365BackupAction    = $M365BackupAction
     status              = 'running'
     state               = 'Running'
-    currentStage        = 'Stage 1/9: Guardrails & Pre-Flight Auth'
+    currentStage        = 'Stage 1/10: Guardrails & Pre-Flight Auth'
     startedAt           = $script:StartedAtIso
     updatedAt           = $script:StartedAtIso
     completedAt         = $null
@@ -583,12 +584,12 @@ function Set-OffboardStage {
     if ($Status -eq 'warning') {
         $script:HasWarnings = $true
     }
-    $script:JobPayload.currentStage = "Stage $StageNumber/9: $($stepObj.label) - $cleanDetail"
+    $script:JobPayload.currentStage = "Stage $StageNumber/10: $($stepObj.label) - $cleanDetail"
 
     if (-not $NoLogLine) {
         $ts = (Get-Date).ToString('HH:mm:ss')
         $tag = $Status.ToUpperInvariant()
-        $script:LinesBuffer.Add("[$ts] [Stage $StageNumber/9] [$tag] $cleanDetail")
+        $script:LinesBuffer.Add("[$ts] [Stage $StageNumber/10] [$tag] $cleanDetail")
     }
     Save-OffboardJobStatus
 }
@@ -601,7 +602,7 @@ function Add-StageLogLine {
     )
     $ts = (Get-Date).ToString('HH:mm:ss')
     $cleanMsg = ConvertTo-CleanSingleLine $Message
-    $script:LinesBuffer.Add("[$ts] [Stage $StageNumber/9] [$Tag] $cleanMsg")
+    $script:LinesBuffer.Add("[$ts] [Stage $StageNumber/10] [$Tag] $cleanMsg")
     if ($Tag -eq 'WARNING') { $script:HasWarnings = $true }
     Save-OffboardJobStatus
 }
@@ -722,6 +723,7 @@ function Build-DqOffboardingReportHtml {
 
     $stepRows = New-Object 'System.Collections.Generic.List[string]'
     foreach ($st in $script:Steps) {
+        if (-not $IncludeTicketBlock -and $st.key -eq 'it_data_hub') { continue }
         $bg = switch ([string]$st.status) {
             'completed' { '#327864' }
             'warning'   { '#D97706' }
@@ -1601,9 +1603,41 @@ try {
     }
 
     # ==========================================================================
-    #  STAGE 9: GAL Hide, Unassign Licenses, Guaranteed IT/DQ Emails & Cache Refresh
+    #  STAGE 9: IT Data Hub (Firebase) Move & Verify (users -> terminated_users)
     # ==========================================================================
-    Set-OffboardStage -StageNumber 9 -Status 'running' -Detail 'Hiding from GAL, stripping licenses & preparing Dynamic Quest report...'
+    $fbOffSummary = 'Skipped (Sync-KeithFirebaseDirectory.ps1 not found).'
+    $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
+    if ($Action -eq 'CancelScheduled') {
+        Set-OffboardStage -StageNumber 9 -Status 'skipped' -Detail 'CancelScheduled request; IT Data Hub unchanged.'
+    } elseif (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
+        Set-OffboardStage -StageNumber 9 -Status 'running' -Detail "Moving $TargetEmail from users -> terminated_users & verifying HTTP 404 delete..."
+        try {
+            $fbRes = & $fbSyncScript `
+                -Action 'Offboard' `
+                -Email ([string]$TargetEmail) `
+                -DisplayName ([string]$EmployeeDisplayName)
+            $fbOffSummary = if ($fbRes -and $fbRes.summary) { [string]$fbRes.summary }
+                            elseif ($fbRes -and $fbRes.logs) { ($fbRes.logs -join ' ; ') }
+                            else { "Moved $TargetEmail to terminated_users." }
+            if ($fbRes -and $fbRes.skipped) {
+                Set-OffboardStage -StageNumber 9 -Status 'skipped' -Detail $fbOffSummary
+            } elseif ($fbRes -and $fbRes.verified) {
+                Set-OffboardStage -StageNumber 9 -Status 'completed' -Detail $fbOffSummary
+            } else {
+                Set-OffboardStage -StageNumber 9 -Status 'warning' -Detail "Sync warning (non-blocking): $fbOffSummary"
+            }
+        }
+        catch {
+            $fbOffSummary = "Non-blocking sync warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+            Set-OffboardStage -StageNumber 9 -Status 'warning' -Detail $fbOffSummary
+        }
+    } else {
+        Set-OffboardStage -StageNumber 9 -Status 'skipped' -Detail $fbOffSummary
+    }
+    # ==========================================================================
+    #  STAGE 10: GAL Hide, Unassign Licenses, Guaranteed IT/DQ Emails & Cache Refresh
+    # ==========================================================================
+    Set-OffboardStage -StageNumber 10 -Status 'running' -Detail 'Hiding from GAL, stripping licenses & preparing Dynamic Quest report...'
     $stage9Warnings = 0
 
     # 9a. Hide from GAL & set Office = 'Disabled' (ConvertToShared)
@@ -1614,11 +1648,11 @@ try {
             if ($aadId) {
                 try { Update-MgUser -UserId $aadId -OfficeLocation 'Disabled' -ErrorAction SilentlyContinue | Out-Null } catch {}
             }
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Hidden from GAL and Office updated to 'Disabled'."
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Hidden from GAL and Office updated to 'Disabled'."
         }
         catch {
             $stage9Warnings++
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "GAL hide/Office warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "GAL hide/Office warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
         }
     }
 
@@ -1639,16 +1673,16 @@ try {
                     Invoke-KeithTransientRetry -Label 'StripM365Licenses' -Operation {
                         Set-MgUserLicense -UserId $aadId -AddLicenses @() -RemoveLicenses @($skuIdsToRemove.ToArray()) -ErrorAction Stop | Out-Null
                     }
-                    Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Unassigned M365 licenses: $($freedLicenses -join ', ')."
+                    Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Unassigned M365 licenses: $($freedLicenses -join ', ')."
                 }
             }
             else {
-                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message 'No M365 licenses assigned to strip.'
+                Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'No M365 licenses assigned to strip.'
             }
         }
         catch {
             $stage9Warnings++
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "License removal warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "License removal warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
         }
     }
 
@@ -1656,7 +1690,7 @@ try {
     $stampNow = (Get-Date).ToString('yyyyMMdd_HHmmss')
     $tsDisplay = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     $finalStatePreview = if ($script:HasWarnings -or $stage9Warnings -gt 0) { 'CompletedWithWarnings' } else { 'Completed' }
-    $stepSummaryLines = ($script:Steps | ForEach-Object { "  Stage $($_.n)/9 - $($_.label): [$($_.status)] $($_.detail)" }) -join "`r`n"
+    $stepSummaryLines = ($script:Steps | ForEach-Object { "  Stage $($_.n)/10 - $($_.label): [$($_.status)] $($_.detail)" }) -join "`r`n"
 
     $dqTicketBlock = @"
 ======================================================================
@@ -1673,11 +1707,12 @@ Freed Teams Phone   : $(if ($freedPhone) { $freedPhone } else { 'None' })
 Forwarding          : $(if ($forwardSummary) { $forwardSummary } else { 'None' })
 Delegates           : $(if ($delegateSummary) { $delegateSummary } else { 'None' })
 Groups Removed      : $(if ($removedGroups.Count -gt 0) { $removedGroups -join ', ' } else { 'None' })
+IT Data Hub         : $(if ($fbOffSummary) { $fbOffSummary } else { 'Skipped / N/A' })
 Executed By         : $SubmittedBy
 Job ID              : $SafeJobId
 Completed At        : $tsDisplay
 ======================================================================
-9-STAGE VERIFIED OUTPUT:
+10-STAGE VERIFIED OUTPUT:
 $stepSummaryLines
 ======================================================================
 "@
@@ -1706,11 +1741,11 @@ $stepSummaryLines
         $dqHtmlPath = Join-Path $script:LogDir "OffboardReport_${CleanAlias}_${stampNow}.html"
         Write-AtomicUtf8File -Path $dqTxtPath -Content $dqTicketBlock
         Write-AtomicUtf8File -Path $dqHtmlPath -Content $dqExternalHtml
-        Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Saved audit log, $dqTxtPath, and $dqHtmlPath."
+        Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Saved audit log, $dqTxtPath, and $dqHtmlPath."
     }
     catch {
         $stage9Warnings++
-        Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Audit artifact save warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+        Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Audit artifact save warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
     }
 
     # 9d. Send GUARANTEED Emails via Send-KeithResilientMail BEFORE cache refresh
@@ -1728,7 +1763,7 @@ $stepSummaryLines
 
     if ($ForceResendDqEmail) {
         $dqAllowedSend = $true
-        Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message 'ForceResendDqEmail switch enabled; bypassing daily DQ duplicate-send lock.'
+        Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'ForceResendDqEmail switch enabled; bypassing daily DQ duplicate-send lock.'
     }
     else {
         try {
@@ -1761,7 +1796,7 @@ $stepSummaryLines
                     if ($existing.claimedAt) { $existingClaimed = [string]$existing.claimedAt }
                 }
             } catch {}
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "[INFO] Duplicate-send guard blocked a second Dynamic Quest/HR email for $TargetEmail (already sent/claimed today by Job $existingJobId at $existingClaimed)."
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "[INFO] Duplicate-send guard blocked a second Dynamic Quest/HR email for $TargetEmail (already sent/claimed today by Job $existingJobId at $existingClaimed)."
             $dqSent = $true
         }
     }
@@ -1785,16 +1820,16 @@ $stepSummaryLines
                     sentAt    = (Get-Date).ToString('o')
                 }
                 try { Write-AtomicUtf8File -Path $dqSentLock -Content (ConvertTo-Json -InputObject $sentMeta -Depth 5) } catch {}
-                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Sent Dynamic Quest report to $($script:DqRecipientEmail) (CC: $($dqRes.cc -join ', '))."
+                Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Sent Dynamic Quest report to $($script:DqRecipientEmail) (CC: $($dqRes.cc -join ', '))."
             }
             elseif ($dqRes.timedOut) {
                 $stage9Warnings++
                 # Keep $dqSentLock intact so no duplicate email can be sent!
-                Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message '[WARNING] Graph sendMail timed out after 60s; retry suppressed to prevent duplicate email delivery'
+                Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message '[WARNING] Graph sendMail timed out after 60s; retry suppressed to prevent duplicate email delivery'
             }
             else {
                 $stage9Warnings++
-                Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Dynamic Quest email warning: $($dqRes.error)"
+                Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Dynamic Quest email warning: $($dqRes.error)"
                 # ONLY release $dqSentLock on confirmed pre-delivery failure (0 messages accepted by Graph)
                 if ($dqClaimedHere -and [bool]$dqRes.preDeliveryError -and (Test-Path -LiteralPath $dqSentLock -PathType Leaf)) {
                     try { Remove-Item -LiteralPath $dqSentLock -Force -ErrorAction SilentlyContinue } catch {}
@@ -1804,7 +1839,7 @@ $stepSummaryLines
         catch {
             $stage9Warnings++
             $dqErrMsg = ConvertTo-CleanSingleLine $_.Exception.Message
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Dynamic Quest email warning: $dqErrMsg"
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Dynamic Quest email warning: $dqErrMsg"
             # Do NOT delete $dqSentLock unless confirmed pre-delivery error (never on timeout/ambiguous I/O)
             if ($dqClaimedHere -and ($dqErrMsg -match '(?i)OAuth2 token error|No valid ToAddresses|Missing certificate') -and (Test-Path -LiteralPath $dqSentLock -PathType Leaf)) {
                 try { Remove-Item -LiteralPath $dqSentLock -Force -ErrorAction SilentlyContinue } catch {}
@@ -1819,62 +1854,43 @@ $stepSummaryLines
             -Subject "[KEITH Internal IT] Offboarding Summary - $EmployeeDisplayName ($TargetEmail)" `
             -HtmlBody $itInternalHtml
         if ($itRes.sent) {
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Sent internal IT offboarding summary to $($itRes.to -join ', ')."
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Sent internal IT offboarding summary to $($itRes.to -join ', ')."
         }
         elseif ($itRes.timedOut) {
             $stage9Warnings++
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message '[WARNING] Internal IT Graph sendMail timed out after 60s; retry suppressed to prevent duplicate email delivery'
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message '[WARNING] Internal IT Graph sendMail timed out after 60s; retry suppressed to prevent duplicate email delivery'
         }
         else {
             $stage9Warnings++
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Internal IT summary email warning: $($itRes.error)"
+            Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Internal IT summary email warning: $($itRes.error)"
         }
     }
     catch {
         $stage9Warnings++
-        Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Internal IT summary email warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+        Add-StageLogLine -StageNumber 10 -Tag 'WARNING' -Message "Internal IT summary email warning: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
     }
 
     # Mark dqEmailSent immediately BEFORE cache refresh so IT sees email confirmation right away
     $script:JobPayload.dqEmailSent = $dqSent
-    Set-OffboardStage -StageNumber 9 -Status 'running' -Detail "DQ & IT emails sent (dqEmailSent=$dqSent); refreshing local portal caches..." -NoLogLine
+    Set-OffboardStage -StageNumber 10 -Status 'running' -Detail "DQ & IT emails sent (dqEmailSent=$dqSent); refreshing local portal caches..." -NoLogLine
 
     # 9e. Refresh local portal caches AFTER emails are already sent
     if (Test-Path -LiteralPath $script:ExportUsersScript -PathType Leaf) {
         try {
             & $script:ExportUsersScript | Out-Null
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message 'Refreshed C:\PS\users.json via Export-KeithUsers.ps1.'
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'Refreshed C:\PS\users.json via Export-KeithUsers.ps1.'
         }
         catch {
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Export-KeithUsers note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Export-KeithUsers note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
         }
     }
     if (Test-Path -LiteralPath $script:ExportOnboardOptionsScript -PathType Leaf) {
         try {
             & $script:ExportOnboardOptionsScript | Out-Null
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message 'Refreshed C:\PS\onboard-options.json via Export-KeithOnboardOptions.ps1.'
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'Refreshed C:\PS\onboard-options.json via Export-KeithOnboardOptions.ps1.'
         }
         catch {
-            Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Export-KeithOnboardOptions note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
-        }
-    }
-
-    # 9f. Sync offboarding to Firebase IT Data Hub (move users -> terminated_users; non-blocking)
-    $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
-    if ($Action -ne 'CancelScheduled' -and (Test-Path -LiteralPath $fbSyncScript -PathType Leaf)) {
-        try {
-            $fbRes = & $fbSyncScript `
-                -Action 'Offboard' `
-                -Email ([string]$TargetEmail) `
-                -DisplayName ([string]$EmployeeDisplayName)
-            if ($fbRes -and $fbRes.logs) {
-                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message ("Firebase IT Data Hub sync: " + ($fbRes.logs -join ' ; '))
-            } else {
-                Add-StageLogLine -StageNumber 9 -Tag 'RUNNING' -Message "Firebase IT Data Hub offboard sync completed for $TargetEmail."
-            }
-        }
-        catch {
-            Add-StageLogLine -StageNumber 9 -Tag 'WARNING' -Message "Firebase IT Data Hub sync warning (non-blocking): $(ConvertTo-CleanSingleLine $_.Exception.Message)"
+            Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message "Export-KeithOnboardOptions note: $(ConvertTo-CleanSingleLine $_.Exception.Message)"
         }
     }
 
@@ -1884,10 +1900,10 @@ $stepSummaryLines
     $stage9Msg  = "GAL hidden, $licSummary, DQ/IT emails sent=$dqSent, caches refreshed."
 
     if ($stage9Warnings -gt 0) {
-        Set-OffboardStage -StageNumber 9 -Status 'warning' -Detail $stage9Msg
+        Set-OffboardStage -StageNumber 10 -Status 'warning' -Detail $stage9Msg
     }
     else {
-        Set-OffboardStage -StageNumber 9 -Status 'completed' -Detail $stage9Msg
+        Set-OffboardStage -StageNumber 10 -Status 'completed' -Detail $stage9Msg
     }
 
     $script:JobPayload.status       = 'completed'
@@ -1901,7 +1917,7 @@ catch {
     if ([string]::IsNullOrWhiteSpace($errMsg)) { $errMsg = 'Offboarding failed with an unexpected error.' }
     $failIso   = (Get-Date).ToUniversalTime().ToString('o')
     $failStage = $script:Steps[$script:CurrentStageN - 1]
-    $failLabel = "Stage $($failStage.n)/9 - $($failStage.label)"
+    $failLabel = "Stage $($failStage.n)/10 - $($failStage.label)"
 
     # 1. Immediately mark job failed atomically so UI turns red within 3 seconds
     $script:JobPayload.status      = 'failed'

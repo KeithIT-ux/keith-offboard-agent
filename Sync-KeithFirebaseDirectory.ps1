@@ -1,7 +1,8 @@
 ﻿<#
 .SYNOPSIS
     Syncs KEITH People & Access Portal lifecycle events (Onboard, Update, Offboard)
-    from KEITH-DC01 into Firebase Firestore IT Data Hub (secret-cortex-083b3).
+    from KEITH-DC01 into Firebase Firestore IT Data Hub (secret-cortex-083b3) with
+    mandatory post-write read-back & HTTP 404 delete verification.
 
 .NOTES
     - Pure PowerShell 5.1 / .NET 4.8 (zero external module dependencies).
@@ -9,7 +10,7 @@
       collections: users, terminated_users, m365, teams_phones.
     - Never touches Seating Map DB or pc_specs/softwares/adobe/autodesk/bentley/bluebeam/data_plans.
     - Uses explicit updateMask.fieldPaths on PATCH so pcAssigned, birthDate, advancementRolls stay intact.
-    - Offboard uses verify-before-delete: writes full doc to terminated_users, verifies GET, then deletes from users.
+    - Offboard uses strict verify-before-delete AND post-delete HTTP 404 verification.
 #>
 [CmdletBinding()]
 param(
@@ -49,13 +50,17 @@ $aliasPart  = ($cleanEmail -split '@')[0]
 $excludedExact = @('knaadmin@keithteam.com', 'kb4admin@keithteam.com', 'it@keithteam.com', 'admin@keithteam.com')
 if ($excludedExact -contains $cleanEmail -or $aliasPart -match '^(crew\d+|svc[-_]|service|shared|room|conf|test)') {
     $skipObj = [ordered]@{
-        ok      = $true
-        skipped = $true
-        reason  = "Protected/non-human account '$cleanEmail' excluded from Firebase IT Data Hub sync."
-        dryRun  = [bool]$DryRun
-        actions = @()
+        ok             = $true
+        skipped        = $true
+        verified       = $true
+        reason         = "Protected/non-human account '$cleanEmail' excluded from Firebase IT Data Hub sync."
+        summary        = "Skipped protected/non-human account ($cleanEmail)."
+        dryRun         = [bool]$DryRun
+        actionCount    = 0
+        actions        = @()
+        verifiedChecks = @()
+        logs           = @("[SKIP] Protected/non-human account '$cleanEmail' excluded.")
     }
-    Write-Host "[SKIP] $($skipObj.reason)" -ForegroundColor Yellow
     return [pscustomobject]$skipObj
 }
 
@@ -264,9 +269,43 @@ function Find-FsDocByEmail([hashtable]$Headers, [string]$BaseUrl, [string]$Colle
     return $null
 }
 
+function Get-FsDocExact([hashtable]$Headers, [string]$BaseUrl, [string]$Collection, [string]$DocId) {
+    $uri = "$BaseUrl/$Collection/$([Uri]::EscapeDataString($DocId))"
+    try {
+        $doc = Invoke-RestMethod -Method Get -Uri $uri -Headers $Headers -ErrorAction Stop
+        return [ordered]@{ exists = $true; statusCode = 200; doc = $doc }
+    } catch {
+        $code = 0
+        try { if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode } } catch {}
+        if ($code -eq 404) {
+            return [ordered]@{ exists = $false; statusCode = 404; doc = $null }
+        }
+        throw
+    }
+}
+
+function Test-FsDocMatchesFields([hashtable]$Headers, [string]$BaseUrl, [string]$Collection, [string]$DocId, [hashtable]$ExpectedFields) {
+    $read = Get-FsDocExact -Headers $Headers -BaseUrl $BaseUrl -Collection $Collection -DocId $DocId
+    if (-not $read.exists -or -not $read.doc) {
+        return [ordered]@{ ok = $false; detail = "Read-back failed: $Collection/$DocId not found." }
+    }
+    $mismatches = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($k in $ExpectedFields.Keys) {
+        $expVal = [string]$ExpectedFields[$k]
+        $gotVal = Get-FsStringVal $read.doc $k
+        if ($gotVal -ne $expVal) {
+            $mismatches.Add("$k (expected='$expVal', got='$gotVal')")
+        }
+    }
+    if ($mismatches.Count -gt 0) {
+        return [ordered]@{ ok = $false; detail = "Read-back mismatch on $Collection/${DocId}: $($mismatches -join '; ')" }
+    }
+    return [ordered]@{ ok = $true; detail = "Verified $Collection/$DocId ($($ExpectedFields.Count) field(s) matched)" }
+}
+
 function Invoke-FsCreateDoc([hashtable]$Headers, [string]$BaseUrl, [string]$Collection, [string]$DocId, [hashtable]$FieldsMap) {
-    $uri  = "$BaseUrl/${Collection}?documentId=$([Uri]::EscapeDataString($DocId))"
-    $body = ([ordered]@{ fields = (ConvertTo-FsFields $FieldsMap) } | ConvertTo-Json -Depth 8 -Compress)
+    $uri   = "$BaseUrl/${Collection}?documentId=$([Uri]::EscapeDataString($DocId))"
+    $body  = ([ordered]@{ fields = (ConvertTo-FsFields $FieldsMap) } | ConvertTo-Json -Depth 8 -Compress)
     $bytes = [Text.Encoding]::UTF8.GetBytes($body)
     return Invoke-RestMethod -Method Post -Uri $uri -Headers $Headers -ContentType 'application/json; charset=utf-8' -Body $bytes
 }
@@ -293,7 +332,9 @@ $normAssigned = Format-HubIsoDate $AssignedDate
 $normGroups   = ConvertTo-HubTeamsGroupsJson $TeamsGroups
 
 $plannedActions = New-Object 'System.Collections.Generic.List[object]'
+$verifiedChecks = New-Object 'System.Collections.Generic.List[string]'
 $logLines       = New-Object 'System.Collections.Generic.List[string]'
+$allVerified    = $true
 
 $existingUser  = Find-FsDocByEmail -Headers $headers -BaseUrl $baseUrl -Collection 'users'        -Emails $searchEmails
 $existingM365  = Find-FsDocByEmail -Headers $headers -BaseUrl $baseUrl -Collection 'm365'         -Emails $searchEmails
@@ -319,9 +360,13 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
             $plannedActions.Add([ordered]@{ collection = 'users'; op = 'PATCH'; docId = $docId; fields = $patch })
             if ($DryRun) {
                 $logLines.Add("[DRY-RUN] PATCH users/$docId (updateMask preserves pcAssigned/birthDate/advancementRolls)")
+                $verifiedChecks.Add("[DRY-RUN] users/$docId ready to PATCH")
             } else {
                 $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'users' -DocId $docId -FieldsMap $patch
-                $logLines.Add("[LIVE] PATCH users/$docId succeeded")
+                $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'users' -DocId $docId -ExpectedFields $patch
+                if (-not $chk.ok) { $allVerified = $false }
+                $verifiedChecks.Add($chk.detail)
+                $logLines.Add("[LIVE] PATCH users/$docId -> $($chk.detail)")
             }
         }
     } else {
@@ -345,13 +390,17 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
         $plannedActions.Add([ordered]@{ collection = 'users'; op = 'CREATE'; docId = $docId; fields = $newDoc })
         if ($DryRun) {
             $logLines.Add("[DRY-RUN] CREATE users/$docId")
+            $verifiedChecks.Add("[DRY-RUN] users/$docId ready to CREATE")
         } else {
             $null = Invoke-FsCreateDoc -Headers $headers -BaseUrl $baseUrl -Collection 'users' -DocId $docId -FieldsMap $newDoc
-            $logLines.Add("[LIVE] CREATE users/$docId succeeded")
+            $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'users' -DocId $docId -ExpectedFields @{ email = $cleanEmail; status = 'Active'; displayName = $newDoc.displayName }
+            if (-not $chk.ok) { $allVerified = $false }
+            $verifiedChecks.Add($chk.detail)
+            $logLines.Add("[LIVE] CREATE users/$docId -> $($chk.detail)")
         }
     }
 
-    # 2. m365 collection (when license info provided or updating an existing m365 doc)
+    # 2. m365 collection
     if ($existingM365) {
         $mDocId = ($existingM365.name -split '/')[-1]
         $mPatch = [ordered]@{}
@@ -365,9 +414,13 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
             $plannedActions.Add([ordered]@{ collection = 'm365'; op = 'PATCH'; docId = $mDocId; fields = $mPatch })
             if ($DryRun) {
                 $logLines.Add("[DRY-RUN] PATCH m365/$mDocId")
+                $verifiedChecks.Add("[DRY-RUN] m365/$mDocId ready to PATCH")
             } else {
                 $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -FieldsMap $mPatch
-                $logLines.Add("[LIVE] PATCH m365/$mDocId succeeded")
+                $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -ExpectedFields $mPatch
+                if (-not $chk.ok) { $allVerified = $false }
+                $verifiedChecks.Add($chk.detail)
+                $logLines.Add("[LIVE] PATCH m365/$mDocId -> $($chk.detail)")
             }
         }
     } elseif ($normLicense) {
@@ -386,13 +439,17 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
         $plannedActions.Add([ordered]@{ collection = 'm365'; op = 'CREATE'; docId = $mDocId; fields = $mNew })
         if ($DryRun) {
             $logLines.Add("[DRY-RUN] CREATE m365/$mDocId ($normLicense)")
+            $verifiedChecks.Add("[DRY-RUN] m365/$mDocId ready to CREATE ($normLicense)")
         } else {
             $null = Invoke-FsCreateDoc -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -FieldsMap $mNew
-            $logLines.Add("[LIVE] CREATE m365/$mDocId succeeded")
+            $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -ExpectedFields @{ email = $cleanEmail; licenseTier = $normLicense; status = 'Active' }
+            if (-not $chk.ok) { $allVerified = $false }
+            $verifiedChecks.Add($chk.detail)
+            $logLines.Add("[LIVE] CREATE m365/$mDocId -> $($chk.detail)")
         }
     }
 
-    # 3. teams_phones collection (when phone info provided or updating an existing phone doc)
+    # 3. teams_phones collection
     $hasPhoneInput = -not [string]::IsNullOrWhiteSpace($PhoneNumber) -or $PhoneSystems -eq 'On'
     if ($existingPhone) {
         $pDocId = ($existingPhone.name -split '/')[-1]
@@ -406,9 +463,13 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
             $plannedActions.Add([ordered]@{ collection = 'teams_phones'; op = 'PATCH'; docId = $pDocId; fields = $pPatch })
             if ($DryRun) {
                 $logLines.Add("[DRY-RUN] PATCH teams_phones/$pDocId")
+                $verifiedChecks.Add("[DRY-RUN] teams_phones/$pDocId ready to PATCH")
             } else {
                 $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -FieldsMap $pPatch
-                $logLines.Add("[LIVE] PATCH teams_phones/$pDocId succeeded")
+                $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -ExpectedFields $pPatch
+                if (-not $chk.ok) { $allVerified = $false }
+                $verifiedChecks.Add($chk.detail)
+                $logLines.Add("[LIVE] PATCH teams_phones/$pDocId -> $($chk.detail)")
             }
         }
     } elseif ($hasPhoneInput) {
@@ -424,14 +485,18 @@ if ($Action -eq 'Onboard' -or $Action -eq 'Update') {
         $plannedActions.Add([ordered]@{ collection = 'teams_phones'; op = 'CREATE'; docId = $pDocId; fields = $pNew })
         if ($DryRun) {
             $logLines.Add("[DRY-RUN] CREATE teams_phones/$pDocId ($($pNew.phoneNumber))")
+            $verifiedChecks.Add("[DRY-RUN] teams_phones/$pDocId ready to CREATE ($($pNew.phoneNumber))")
         } else {
             $null = Invoke-FsCreateDoc -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -FieldsMap $pNew
-            $logLines.Add("[LIVE] CREATE teams_phones/$pDocId succeeded")
+            $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -ExpectedFields @{ email = $cleanEmail; phoneNumber = $pNew.phoneNumber; phoneSystems = $pNew.phoneSystems }
+            if (-not $chk.ok) { $allVerified = $false }
+            $verifiedChecks.Add($chk.detail)
+            $logLines.Add("[LIVE] CREATE teams_phones/$pDocId -> $($chk.detail)")
         }
     }
 }
 elseif ($Action -eq 'Offboard') {
-    # 1. Move card out of users -> terminated_users (verify-before-delete)
+    # 1. Move card out of users -> terminated_users (verify write BEFORE delete, AND verify 404 AFTER delete)
     if ($existingUser) {
         $docId = ($existingUser.name -split '/')[-1]
         $copiedFields = [ordered]@{}
@@ -446,19 +511,31 @@ elseif ($Action -eq 'Offboard') {
 
         if ($DryRun) {
             $logLines.Add("[DRY-RUN] MOVE users/$docId -> terminated_users/$docId (status=Terminated, full card preserved incl. pcAssigned='$($copiedFields['pcAssigned'])')")
+            $verifiedChecks.Add("[DRY-RUN] Would copy to terminated_users/$docId, verify, delete users/$docId, verify HTTP 404")
         } else {
             $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'terminated_users' -DocId $docId -FieldsMap $copiedFields
-            $verifyDoc = Invoke-RestMethod -Method Get -Uri "$baseUrl/terminated_users/$([Uri]::EscapeDataString($docId))" -Headers $headers
-            if (-not $verifyDoc -or -not $verifyDoc.name) {
-                throw "Safety stop: terminated_users/$docId read-back verification failed; refusing to delete users/$docId."
+            $chkTerm = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'terminated_users' -DocId $docId -ExpectedFields @{ email = $cleanEmail; status = 'Terminated' }
+            if (-not $chkTerm.ok) {
+                throw "Safety stop: terminated_users/$docId read-back failed ($($chkTerm.detail)); refusing to delete users/$docId."
             }
+            $verifiedChecks.Add($chkTerm.detail)
+
             $null = Invoke-RestMethod -Method Delete -Uri "$baseUrl/users/$([Uri]::EscapeDataString($docId))" -Headers $headers
-            $logLines.Add("[LIVE] MOVED users/$docId -> terminated_users/$docId (verified read-back before delete)")
+            $chkGone = Get-FsDocExact -Headers $headers -BaseUrl $baseUrl -Collection 'users' -DocId $docId
+            if ($chkGone.exists) {
+                $allVerified = $false
+                $verifiedChecks.Add("VERIFY FAIL: users/$docId still exists after DELETE")
+                $logLines.Add("[LIVE] WARNING: users/$docId still present after DELETE")
+            } else {
+                $verifiedChecks.Add("Verified users/$docId deleted (HTTP 404)")
+                $logLines.Add("[LIVE] MOVED users/$docId -> terminated_users/$docId (verified in terminated_users + HTTP 404 in users)")
+            }
         }
     } else {
         $existingTerm = Find-FsDocByEmail -Headers $headers -BaseUrl $baseUrl -Collection 'terminated_users' -Emails $searchEmails
         if ($existingTerm) {
             $tId = ($existingTerm.name -split '/')[-1]
+            $verifiedChecks.Add("Confirmed already in terminated_users/$tId (absent from users)")
             $logLines.Add("[INFO] User '$cleanEmail' is already in terminated_users/$tId (not in users).")
         } else {
             $docId = "usr-portal-$epochMs"
@@ -481,9 +558,13 @@ elseif ($Action -eq 'Offboard') {
             $plannedActions.Add([ordered]@{ collection = 'terminated_users'; op = 'CREATE'; docId = $docId; fields = $termDoc })
             if ($DryRun) {
                 $logLines.Add("[DRY-RUN] CREATE terminated_users/$docId (not found in users)")
+                $verifiedChecks.Add("[DRY-RUN] Would create terminated_users/$docId")
             } else {
                 $null = Invoke-FsCreateDoc -Headers $headers -BaseUrl $baseUrl -Collection 'terminated_users' -DocId $docId -FieldsMap $termDoc
-                $logLines.Add("[LIVE] CREATE terminated_users/$docId succeeded")
+                $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'terminated_users' -DocId $docId -ExpectedFields @{ email = $cleanEmail; status = 'Terminated' }
+                if (-not $chk.ok) { $allVerified = $false }
+                $verifiedChecks.Add($chk.detail)
+                $logLines.Add("[LIVE] CREATE terminated_users/$docId -> $($chk.detail)")
             }
         }
     }
@@ -496,15 +577,23 @@ elseif ($Action -eq 'Offboard') {
             if ($DryRun) { $logLines.Add("[DRY-RUN] DELETE m365/$mDocId") }
             else {
                 $null = Invoke-RestMethod -Method Delete -Uri "$baseUrl/m365/$([Uri]::EscapeDataString($mDocId))" -Headers $headers
+                $chkGone = Get-FsDocExact -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId
+                if ($chkGone.exists) { $allVerified = $false; $verifiedChecks.Add("VERIFY FAIL: m365/$mDocId still present") }
+                else { $verifiedChecks.Add("Verified m365/$mDocId deleted (HTTP 404)") }
                 $logLines.Add("[LIVE] DELETE m365/$mDocId succeeded")
             }
         } else {
             $mPatch = [ordered]@{ status = 'Terminated' }
             $plannedActions.Add([ordered]@{ collection = 'm365'; op = 'PATCH'; docId = $mDocId; fields = $mPatch })
-            if ($DryRun) { $logLines.Add("[DRY-RUN] PATCH m365/$mDocId (status=Terminated)") }
-            else {
+            if ($DryRun) {
+                $logLines.Add("[DRY-RUN] PATCH m365/$mDocId (status=Terminated)")
+                $verifiedChecks.Add("[DRY-RUN] Would mark m365/$mDocId Terminated")
+            } else {
                 $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -FieldsMap $mPatch
-                $logLines.Add("[LIVE] PATCH m365/$mDocId (status=Terminated) succeeded")
+                $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'm365' -DocId $mDocId -ExpectedFields $mPatch
+                if (-not $chk.ok) { $allVerified = $false }
+                $verifiedChecks.Add($chk.detail)
+                $logLines.Add("[LIVE] PATCH m365/$mDocId -> $($chk.detail)")
             }
         }
     }
@@ -514,37 +603,50 @@ elseif ($Action -eq 'Offboard') {
         $pDocId = ($existingPhone.name -split '/')[-1]
         $pPatch = [ordered]@{ phoneSystems = 'Off'; audioConferencing = 'Off' }
         $plannedActions.Add([ordered]@{ collection = 'teams_phones'; op = 'PATCH'; docId = $pDocId; fields = $pPatch })
-        if ($DryRun) { $logLines.Add("[DRY-RUN] PATCH teams_phones/$pDocId (phoneSystems=Off, audioConferencing=Off)") }
-        else {
+        if ($DryRun) {
+            $logLines.Add("[DRY-RUN] PATCH teams_phones/$pDocId (phoneSystems=Off, audioConferencing=Off)")
+            $verifiedChecks.Add("[DRY-RUN] Would mark teams_phones/$pDocId Off")
+        } else {
             $null = Invoke-FsPatchDoc -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -FieldsMap $pPatch
-            $logLines.Add("[LIVE] PATCH teams_phones/$pDocId (Off) succeeded")
+            $chk = Test-FsDocMatchesFields -Headers $headers -BaseUrl $baseUrl -Collection 'teams_phones' -DocId $pDocId -ExpectedFields $pPatch
+            if (-not $chk.ok) { $allVerified = $false }
+            $verifiedChecks.Add($chk.detail)
+            $logLines.Add("[LIVE] PATCH teams_phones/$pDocId -> $($chk.detail)")
         }
     }
 }
+
+$summaryText = if ($verifiedChecks.Count -gt 0) { $verifiedChecks -join ' ; ' }
+               elseif ($logLines.Count -gt 0)   { $logLines -join ' ; ' }
+               else                             { "No changes required for $cleanEmail." }
 
 # --- CSV Audit Log (Live runs only) ---
 if (-not $DryRun -and $plannedActions.Count -gt 0) {
     $auditDir = Split-Path $AuditCsvPath -Parent
     if (-not (Test-Path -LiteralPath $auditDir)) { New-Item -ItemType Directory -Path $auditDir -Force | Out-Null }
-    $summary = ($plannedActions | ForEach-Object { "$($_.op):$($_.collection)/$($_.docId)" }) -join '; '
+    $summaryOps = ($plannedActions | ForEach-Object { "$($_.op):$($_.collection)/$($_.docId)" }) -join '; '
     [pscustomobject]@{
         Timestamp    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         Action       = $Action
         Email        = $cleanEmail
         DisplayName  = $DisplayName
-        Operations   = $summary
+        Operations   = $summaryOps
+        Verified     = $allVerified
         DryRun       = $false
     } | Export-Csv -LiteralPath $AuditCsvPath -NoTypeInformation -Append -Encoding UTF8
 }
 
 return [pscustomobject][ordered]@{
-    ok          = $true
-    skipped     = $false
-    dryRun      = [bool]$DryRun
-    action      = $Action
-    email       = $cleanEmail
-    databaseId  = $script:HubDatabaseId
-    actionCount = $plannedActions.Count
-    actions     = @($plannedActions.ToArray())
-    logs        = @($logLines.ToArray())
+    ok             = $true
+    skipped        = $false
+    verified       = $allVerified
+    dryRun         = [bool]$DryRun
+    action         = $Action
+    email          = $cleanEmail
+    databaseId     = $script:HubDatabaseId
+    actionCount    = $plannedActions.Count
+    summary        = $summaryText
+    actions        = @($plannedActions.ToArray())
+    verifiedChecks = @($verifiedChecks.ToArray())
+    logs           = @($logLines.ToArray())
 }

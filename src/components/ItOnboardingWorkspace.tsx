@@ -170,6 +170,7 @@ const DEFAULT_PROVISIONING_STEPS: ProvisioningJobStep[] = [
   { key: 'calendar', label: 'Calendar Reviewer', status: 'pending', detail: 'Queued' },
   { key: 'teams_phone', label: 'Teams Phone', status: 'pending', detail: 'Queued' },
   { key: 'groups', label: 'Groups, DLs & Shared Mailboxes', status: 'pending', detail: 'Queued' },
+  { key: 'it_data_hub', label: 'IT Data Hub (Firebase) Sync & Verify', status: 'pending', detail: 'Queued' },
   { key: 'finalize', label: 'Audit, DQ Email & Cache Refresh', status: 'pending', detail: 'Queued' },
 ];
 

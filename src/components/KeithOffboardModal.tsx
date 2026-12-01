@@ -1544,7 +1544,8 @@ export const DEFAULT_OFFBOARD_LIVE_STEPS: readonly OffboardLiveStep[] = [
   { n: 6, key: 'teams_phone', label: 'Teams Phone & Voice Policy', status: 'pending', detail: 'Queued' },
   { n: 7, key: 'groups_cleanup', label: 'Security, M365 Groups & DLs', status: 'pending', detail: 'Queued' },
   { n: 8, key: 'mail_routing', label: 'Auto-Reply, Forwarding & Delegates', status: 'pending', detail: 'Queued' },
-  { n: 9, key: 'licenses_dq', label: 'GAL Hide, Licenses & DQ Email', status: 'pending', detail: 'Queued' },
+  { n: 9, key: 'it_data_hub', label: 'IT Data Hub (Firebase) Move & Verify', status: 'pending', detail: 'Queued' },
+  { n: 10, key: 'licenses_dq', label: 'GAL Hide, Licenses & DQ/IT Emails', status: 'pending', detail: 'Queued' },
 ];
 
 /** Exact JSON shape returned by `GET /api/job-status?jobId=<jobId>` on Keith-DC01. */
@@ -1613,7 +1614,7 @@ function loadPersistedLiveOffboardJob(): PersistedLiveOffboardJob | null {
       dqTicketText: typeof parsed.dqTicketText === 'string' ? parsed.dqTicketText : '',
       error: typeof parsed.error === 'string' ? parsed.error : null,
       steps:
-        Array.isArray(parsed.steps) && parsed.steps.length === 9
+        Array.isArray(parsed.steps) && parsed.steps.length === DEFAULT_OFFBOARD_LIVE_STEPS.length
           ? parsed.steps
           : DEFAULT_OFFBOARD_LIVE_STEPS.map((s) => ({ ...s })),
       lines: Array.isArray(parsed.lines) ? parsed.lines.map(String) : [],
@@ -1669,10 +1670,10 @@ export function buildLiveOffboardSteps(
   if (Array.isArray(jobStatus.steps) && jobStatus.steps.length > 0) {
     for (const raw of jobStatus.steps) {
       const idx =
-        typeof raw.n === 'number' && raw.n >= 1 && raw.n <= 9
+        typeof raw.n === 'number' && raw.n >= 1 && raw.n <= DEFAULT_OFFBOARD_LIVE_STEPS.length
           ? raw.n - 1
           : steps.findIndex((s) => s.key === raw.key);
-      if (idx >= 0 && idx < 9) {
+      if (idx >= 0 && idx < DEFAULT_OFFBOARD_LIVE_STEPS.length) {
         steps[idx] = {
           ...steps[idx],
           label: raw.label || steps[idx].label,
@@ -1684,14 +1685,14 @@ export function buildLiveOffboardSteps(
   } else if (Array.isArray(jobStatus.lines) && jobStatus.lines.length > 0) {
     // Parse deterministic lines: [HH:mm:ss] [Stage N/9] [STATUS] Detail
     let highestTouched = 1;
-    const stageRegex = /\[Stage\s+([1-9])\/9\]\s*\[(RUNNING|COMPLETED|WARNING|SKIPPED|FAILED)\]\s*(.+)$/i;
+    const stageRegex = /\[Stage\s+(10|[1-9])\/(?:9|10)\]\s*\[(RUNNING|COMPLETED|WARNING|SKIPPED|FAILED)\]\s*(.+)$/i;
     for (const rawLine of jobStatus.lines) {
       const m = stageRegex.exec(rawLine.trim());
       if (!m) continue;
       const stageNum = Number(m[1]);
       const st = normalizeLiveStepStatus(m[2]);
       const det = m[3].trim();
-      if (stageNum >= 1 && stageNum <= 9) {
+      if (stageNum >= 1 && stageNum <= DEFAULT_OFFBOARD_LIVE_STEPS.length) {
         highestTouched = Math.max(highestTouched, stageNum);
         steps[stageNum - 1] = {
           ...steps[stageNum - 1],
@@ -1729,12 +1730,12 @@ export function buildLiveOffboardSteps(
   const currentStage =
     (typeof jobStatus.currentStage === 'string' && jobStatus.currentStage.trim()) ||
     (state === 'Completed'
-      ? 'All 9 offboarding stages completed.'
+      ? 'All 10 offboarding stages completed.'
       : state === 'CompletedWithWarnings'
         ? 'Completed with warnings — review stage details below.'
         : state === 'Failed'
-          ? jobStatus.error || `Failed at Stage ${activeStep.n}/9: ${activeStep.label}`
-          : `Stage ${activeStep.n}/9: ${activeStep.label} — ${activeStep.detail}`);
+          ? jobStatus.error || `Failed at Stage ${activeStep.n}/${DEFAULT_OFFBOARD_LIVE_STEPS.length}: ${activeStep.label}`
+          : `Stage ${activeStep.n}/${DEFAULT_OFFBOARD_LIVE_STEPS.length}: ${activeStep.label} — ${activeStep.detail}`);
 
   return { steps, state, currentStage, activeStageNum: activeStep.n };
 }
@@ -1777,14 +1778,14 @@ function LiveOffboardingStatusPanel({
     }
   }, [job.state]);
 
-  const steps = job.steps.length === 9 ? job.steps : DEFAULT_OFFBOARD_LIVE_STEPS;
+  const steps = job.steps.length === DEFAULT_OFFBOARD_LIVE_STEPS.length ? job.steps : DEFAULT_OFFBOARD_LIVE_STEPS;
   const finishedCount = steps.filter(
     (s) => s.status === 'completed' || s.status === 'warning' || s.status === 'skipped',
   ).length;
   const progressPct =
     job.state === 'Completed' || job.state === 'CompletedWithWarnings'
       ? 100
-      : Math.max(6, Math.round((finishedCount / 9) * 100));
+      : Math.max(6, Math.round((finishedCount / steps.length) * 100));
   const elapsedStr = formatElapsedMmSs(job.startedAt, job.state === 'Running' ? null : job.completedAt ?? job.updatedAt, tickNow);
 
   const meta =
@@ -1836,7 +1837,7 @@ function LiveOffboardingStatusPanel({
     [
       `KEITH Offboarding (${job.action}) - ${job.employeeDisplayName} (${job.employeeEmail || job.employeeAlias})`,
       `Status: ${job.state} | Job ID: ${job.remoteJobId}`,
-      ...steps.map((s) => `Stage ${s.n}/9 ${s.label}: [${s.status.toUpperCase()}] ${s.detail}`),
+      ...steps.map((s) => `Stage ${s.n}/${steps.length} ${s.label}: [${s.status.toUpperCase()}] ${s.detail}`),
     ].join('\n');
 
   return (
@@ -2124,7 +2125,7 @@ export function mapJobStatusLinesToSteps(
   const at = jobStatus.updatedAt || new Date().toISOString();
   const hasStructuredOrStageLines =
     (Array.isArray(jobStatus.steps) && jobStatus.steps.length > 0) ||
-    (Array.isArray(jobStatus.lines) && jobStatus.lines.some((l) => /\[Stage\s+[1-9]\/9\]/i.test(l)));
+    (Array.isArray(jobStatus.lines) && jobStatus.lines.some((l) => /\[Stage\s+(?:10|[1-9])\/(?:9|10)\]/i.test(l)));
 
   if (hasStructuredOrStageLines) {
     const built = buildLiveOffboardSteps(jobStatus);
@@ -4167,7 +4168,7 @@ function OffboardDialog({
           action: sendBody.action,
           startedAt: new Date().toISOString(),
           state: 'Running',
-          currentStage: 'Stage 1/9: Guardrails & Pre-Flight Auth — Dispatched to KEITH-DC01…',
+          currentStage: 'Stage 1/10: Guardrails & Pre-Flight Auth — Dispatched to KEITH-DC01…',
           updatedAt: new Date().toISOString(),
           completedAt: null,
           dqEmailSent: false,
@@ -4232,8 +4233,8 @@ function OffboardDialog({
             const doneMsg = hasStepErr
               ? `Keith-DC01 finished with errors (Job ${remoteJobId.slice(0, 8)}…).`
               : hasWarn
-                ? `Completed all 9 stages with warnings on Keith-DC01 (Job ${remoteJobId.slice(0, 8)}…).`
-                : `Completed all 9 stages on Keith-DC01 (Job ${remoteJobId.slice(0, 8)}…).`;
+                ? `Completed all 10 stages with warnings on Keith-DC01 (Job ${remoteJobId.slice(0, 8)}…).`
+                : `Completed all 10 stages on Keith-DC01 (Job ${remoteJobId.slice(0, 8)}…).`;
             setRun((r) =>
               r
                 ? {
@@ -4296,7 +4297,7 @@ function OffboardDialog({
           }
 
           // Still queued or running
-          const liveMsg = `${currentLiveJob.currentStage} (${doneCount}/9 complete)`;
+          const liveMsg = `${currentLiveJob.currentStage} (${doneCount}/10 complete)`;
           setRun((r) =>
             r
               ? {

@@ -5435,6 +5435,7 @@ function Invoke-KeithPortalApiRoute {
                 [ordered]@{ key = 'calendar';    label = 'Calendar Reviewer';               status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'teams_phone'; label = 'Teams Phone';                     status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'groups';      label = 'Groups, DLs & Shared Mailboxes';  status = 'pending'; detail = 'Queued' }
+                [ordered]@{ key = 'it_data_hub'; label = 'IT Data Hub (Firebase) Sync & Verify'; status = 'pending'; detail = 'Queued' }
                 [ordered]@{ key = 'finalize';    label = 'Audit, DQ Email & Cache Refresh'; status = 'pending'; detail = 'Queued' }
             )
             log           = @($initLog)
@@ -5929,6 +5930,7 @@ function Invoke-KeithPortalApiRoute {
                     [ordered]@{ id = 'ad_write';  label = 'Active Directory Write & Read-Back'; status = 'pending'; detail = 'Waiting...' },
                     [ordered]@{ id = 'entra_sync';label = 'Entra Delta Sync & Cloud Verification'; status = 'pending'; detail = 'Waiting...' },
                     [ordered]@{ id = 'm365_align';label = 'Teams E911, Groups & Alias Sync'; status = 'pending'; detail = 'Waiting...' },
+                    [ordered]@{ id = 'it_data_hub'; label = 'IT Data Hub (Firebase) Sync & Verify'; status = 'pending'; detail = 'Waiting...' },
                     [ordered]@{ id = 'notify';    label = 'Directory Cache, IT Email & Teams Alert'; status = 'pending'; detail = 'Waiting...' }
                 )
                 logs         = @("[$(Get-Date -Format 'HH:mm:ss')] Dispatched Invoke-KeithProfileChange.ps1 ($jobId).")

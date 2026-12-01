@@ -73,6 +73,7 @@ $JobState = [ordered]@{
         [ordered]@{ id = "ad_write";  label = "Active Directory Write & Read-Back"; status = "pending"; detail = "Waiting..." },
         [ordered]@{ id = "entra_sync";label = "Entra Delta Sync & Cloud Verification"; status = "pending"; detail = "Waiting..." },
         [ordered]@{ id = "m365_align";label = "Teams E911, Groups & Alias Sync"; status = "pending"; detail = "Waiting..." },
+        [ordered]@{ id = "it_data_hub"; label = "IT Data Hub (Firebase) Sync & Verify"; status = "pending"; detail = "Waiting..." },
         [ordered]@{ id = "notify";    label = "Directory Cache, IT Email & Teams Alert"; status = "pending"; detail = "Waiting..." }
     )
     logs                = @()
@@ -386,7 +387,66 @@ try {
     # ==========================================================================
     # STAGE 5: Directory Cache Refresh, Audit Ledger & IT/Teams Confirmation
     # ==========================================================================
-    Set-Stage 4 "running" "Refreshing portal cache and sending IT/Teams confirmations..." 93
+    # Stage 5 (idx 4): IT Data Hub (Firebase) Sync & Verify (non-blocking)
+    Set-Stage 4 "running" "Syncing verified profile update to IT Data Hub (Firebase) & verifying read-back..." 90
+    $fbSyncStatus   = "skipped"
+    $fbSyncDetail   = "Sync-KeithFirebaseDirectory.ps1 not found."
+    $fbEmailRowHtml = ""
+    $fbSyncScript   = "C:\PS\Sync-KeithFirebaseDirectory.ps1"
+    if (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
+        try {
+            $fbPrevEmail = if ($JobState.beforeSnapshot -and $JobState.beforeSnapshot['email']) { [string]$JobState.beforeSnapshot['email'] }
+                           elseif ($payload -and $payload.employeeEmail) { [string]$payload.employeeEmail }
+                           else { '' }
+            $fbName  = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['displayName']) { [string]$JobState.afterSnapshot['displayName'] } else { [string]$payload.employeeName }
+            $fbTitle = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['title']) { [string]$JobState.afterSnapshot['title'] } else { '' }
+            $fbDept  = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['department']) { [string]$JobState.afterSnapshot['department'] } else { '' }
+            $fbLoc   = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['office']) { [string]$JobState.afterSnapshot['office'] } else { '' }
+            $fbMgr   = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['managerName']) { [string]$JobState.afterSnapshot['managerName'] } else { '' }
+            $fbMgrEm = if ($payload -and $payload.newSupervisorEmail) { [string]$payload.newSupervisorEmail }
+                       elseif ($payload -and $payload.supervisorEmail) { [string]$payload.supervisorEmail }
+                       else { '' }
+
+            $fbRes = & $fbSyncScript `
+                -Action 'Update' `
+                -Email ([string]$targetUpn) `
+                -PreviousEmail $fbPrevEmail `
+                -DisplayName $fbName `
+                -Title $fbTitle `
+                -Department $fbDept `
+                -Location $fbLoc `
+                -Manager $fbMgr `
+                -ManagerEmail $fbMgrEm `
+                -DryRun:$DryRun
+
+            $fbSyncDetail = if ($fbRes -and $fbRes.summary) { [string]$fbRes.summary }
+                            elseif ($fbRes -and $fbRes.logs) { ($fbRes.logs -join ' ; ') }
+                            else { "Synced $targetUpn to IT Data Hub." }
+            if ($DryRun) {
+                $fbSyncStatus = "completed"
+                Set-Stage 4 "completed" "[DRY-RUN] $fbSyncDetail" 92
+            } elseif ($fbRes -and ($fbRes.verified -or $fbRes.skipped)) {
+                $fbSyncStatus = "completed"
+                Set-Stage 4 "completed" $fbSyncDetail 92
+                $JobState.verificationResults = @($JobState.verificationResults) + "IT Data Hub (Firebase): Verified"
+            } else {
+                $fbSyncStatus = "warning"
+                Set-Stage 4 "warning" "Sync warning (non-blocking): $fbSyncDetail" 92
+                $JobState.verificationResults = @($JobState.verificationResults) + "IT Data Hub (Firebase): Warning"
+            }
+            Add-JobLog "[Stage 5] IT Data Hub (Firebase): [$fbSyncStatus] $fbSyncDetail"
+        } catch {
+            $fbSyncStatus = "warning"
+            $fbSyncDetail = "Non-blocking sync warning: $($_.Exception.Message)"
+            Set-Stage 4 "warning" $fbSyncDetail 92
+            Add-JobLog "[Stage 5] IT Data Hub (Firebase) warning (non-blocking): $($_.Exception.Message)"
+        }
+    } else {
+        Set-Stage 4 "completed" $fbSyncDetail 92
+    }
+    $fbBadgeColor = if ($fbSyncStatus -eq "completed") { "#327864" } else { "#D97706" }
+    $fbEmailRowHtml = "<tr><td style=`"padding:8px 12px;border:1px solid #e5e7eb;font-weight:700;color:#4C4256;`">IT Data Hub (Firebase)</td><td style=`"padding:8px 12px;border:1px solid #e5e7eb;color:#6b7280;`">Auto-Sync (itdatahub)</td><td style=`"padding:8px 12px;border:1px solid #e5e7eb;font-weight:700;color:$fbBadgeColor;`">$(ConvertTo-HtmlSafe $fbSyncDetail)</td></tr>"
+    Set-Stage 5 "running" "Refreshing portal cache and sending IT/Teams confirmations..." 96
 
     $JobState.afterSnapshot = [ordered]@{
         samAccountName = [string]$adUser.SamAccountName
@@ -435,6 +495,7 @@ try {
           <th align="left" style="padding:8px 12px;background:#327864;color:#fff;border:1px solid #e5e7eb;">After (Verified)</th>
         </tr>
         $rowsHtml
+        $fbEmailRowHtml
       </table>
     </td></tr>
   </table>
@@ -465,6 +526,7 @@ try {
             try {
                 . $TeamsHelper
                 $summaryFacts = @($diffRows | ForEach-Object { @{ title = $_.field; value = "$($_.before) -> $($_.after)" } })
+                $summaryFacts += @{ title = "IT Data Hub (Firebase)"; value = $fbSyncDetail }
                 Send-KeithLifecycleTeamsCard -Title "Profile Change Completed: $($payload.employeeName)" `
                     -Subtitle "Verified in AD & M365 by KEITH Portal ($($payload.submittedByName))" `
                     -Color "Good" -Facts $summaryFacts -ActionUrl "https://keith-dc01:8765/?tab=it-history" -ActionLabel "View Audit Ledger" | Out-Null
@@ -473,42 +535,6 @@ try {
                 Add-JobLog "[Stage 5] Teams card warning: $($_.Exception.Message)"
             }
         }
-        # Sync verified profile update to Firebase IT Data Hub (itdatahub only; non-blocking; live runs only)
-        $fbSyncScript = "C:\PS\Sync-KeithFirebaseDirectory.ps1"
-        if (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
-            try {
-                $fbPrevEmail = if ($JobState.beforeSnapshot -and $JobState.beforeSnapshot['email']) { [string]$JobState.beforeSnapshot['email'] }
-                               elseif ($payload -and $payload.employeeEmail) { [string]$payload.employeeEmail }
-                               else { '' }
-                $fbName  = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['displayName']) { [string]$JobState.afterSnapshot['displayName'] } else { [string]$payload.employeeName }
-                $fbTitle = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['title']) { [string]$JobState.afterSnapshot['title'] } else { '' }
-                $fbDept  = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['department']) { [string]$JobState.afterSnapshot['department'] } else { '' }
-                $fbLoc   = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['office']) { [string]$JobState.afterSnapshot['office'] } else { '' }
-                $fbMgr   = if ($JobState.afterSnapshot -and $JobState.afterSnapshot['managerName']) { [string]$JobState.afterSnapshot['managerName'] } else { '' }
-                $fbMgrEm = if ($payload -and $payload.newSupervisorEmail) { [string]$payload.newSupervisorEmail }
-                           elseif ($payload -and $payload.supervisorEmail) { [string]$payload.supervisorEmail }
-                           else { '' }
-
-                $fbRes = & $fbSyncScript `
-                    -Action 'Update' `
-                    -Email ([string]$targetUpn) `
-                    -PreviousEmail $fbPrevEmail `
-                    -DisplayName $fbName `
-                    -Title $fbTitle `
-                    -Department $fbDept `
-                    -Location $fbLoc `
-                    -Manager $fbMgr `
-                    -ManagerEmail $fbMgrEm
-                if ($fbRes -and $fbRes.logs) {
-                    Add-JobLog "[Stage 5] Firebase IT Data Hub sync: $($fbRes.logs -join ' ; ')"
-                } else {
-                    Add-JobLog "[Stage 5] Firebase IT Data Hub sync completed for $targetUpn."
-                }
-            } catch {
-                Add-JobLog "[Stage 5] Firebase IT Data Hub sync warning (non-blocking): $($_.Exception.Message)"
-            }
-        }
-
     } else {
         Add-JobLog "[Stage 5] [DRY-RUN] Skipped live cache refresh, email, and Teams post."
     }
@@ -538,13 +564,15 @@ try {
         afterSnapshot      = $JobState.afterSnapshot
         changesApplied     = @($diffRows)
         verificationResults= @($JobState.verificationResults)
+        itDataHubStatus    = $fbSyncStatus
+        itDataHubDetail    = $fbSyncDetail
         executionLog       = @($JobState.logs)
     }
     Upsert-SubmissionRecord $ledgerRec
 
     $JobState.state       = "Completed"
     $JobState.completedAt = (Get-Date).ToUniversalTime().ToString("o")
-    Set-Stage 4 "completed" "All stages verified and IT/Teams notified." 100
+    Set-Stage 5 "completed" "All stages verified (incl. IT Data Hub) and IT/Teams notified." 100
     Add-JobLog "Profile Change $JobId finished with state=Completed."
 }
 catch {

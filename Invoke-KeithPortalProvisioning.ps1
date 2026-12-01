@@ -752,6 +752,7 @@ $steps = @(
     [ordered]@{ key = 'calendar';    label = 'Calendar Reviewer';               status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'teams_phone'; label = 'Teams Phone';                     status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'groups';      label = 'Groups, DLs & Shared Mailboxes';  status = 'pending'; detail = 'Queued' }
+    [ordered]@{ key = 'it_data_hub'; label = 'IT Data Hub (Firebase) Sync & Verify'; status = 'pending'; detail = 'Queued' }
     [ordered]@{ key = 'finalize';    label = 'Audit, DQ Email & Cache Refresh'; status = 'pending'; detail = 'Queued' }
 )
 
@@ -1869,9 +1870,73 @@ try {
     Set-StepState -Key 'groups' -Status $portalGroupStatus -Detail $portalGroupDetail
 
     # ==========================================================================
-    #  STEP 7: Finalize, Audit Log, DQ Completion Email & Cache Refresh
+    #  STEP 7: IT Data Hub (Firebase) Sync & Verify (itdatahub only; non-blocking)
     # ==========================================================================
-    Set-StepState -Key 'finalize' -Status 'running' -Detail 'Writing audit log, sending Dynamic Quest completion email & refreshing caches...' -CurrentStage 'Step 7: Finalizing & Sending DQ Email'
+    $fbSyncStatus = 'skipped'
+    $fbSyncDetail = 'Sync-KeithFirebaseDirectory.ps1 not found on KEITH-DC01.'
+    $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
+    if (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
+        Set-StepState -Key 'it_data_hub' -Status 'running' -Detail 'Writing new hire to IT Data Hub (Firebase) & running read-back verification...' -CurrentStage 'Step 7: IT Data Hub (Firebase) Sync & Verify'
+        try {
+            $fbLoc = if ($payload -and $payload.location) { [string]$payload.location }
+                     elseif ($hrData -and $hrData.location) { [string]$hrData.location }
+                     else { '' }
+            $fbMgr      = if ($hrData -and $hrData.supervisorName)  { [string]$hrData.supervisorName }  else { '' }
+            $fbMgrEmail = if ($hrData -and $hrData.supervisorEmail) { [string]$hrData.supervisorEmail } else { '' }
+            $fbLic      = if ($itData -and $itData.licenseBundle)   { [string]$itData.licenseBundle }
+                          elseif ($itData -and $itData.licenseSku)  { [string]$itData.licenseSku }
+                          else { '' }
+            $fbMfa      = if ($itData -and [bool]$itData.addToNoMfaGroup) { 'No' } else { 'Yes' }
+            $fbPhone    = if ($itData -and $itData.teamsPhoneNumber) { [string]$itData.teamsPhoneNumber } else { '' }
+            $fbGroups   = @($department, $fbLoc | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
+
+            $fbParams = @{
+                Action            = 'Onboard'
+                Email             = [string]$assignedEmail
+                DisplayName       = [string]$employeeName
+                Title             = [string]$title
+                Department        = [string]$department
+                Location          = $fbLoc
+                Manager           = $fbMgr
+                ManagerEmail      = $fbMgrEmail
+                StartDate         = [string]$startDate
+                TeamsGroups       = $fbGroups
+                LicenseTier       = $fbLic
+                MfaEnabled        = $fbMfa
+                AssignedDate      = (Get-Date).ToString('yyyy-MM-dd')
+                PhoneNumber       = $fbPhone
+                PhoneSystems      = if ($fbPhone) { 'On' } else { '' }
+                AudioConferencing = if ($fbPhone) { 'Off' } else { '' }
+            }
+            $fbRes = & $fbSyncScript @fbParams
+            $fbSyncDetail = if ($fbRes -and $fbRes.summary) { [string]$fbRes.summary }
+                            elseif ($fbRes -and $fbRes.logs) { ($fbRes.logs -join ' ; ') }
+                            else { "Synced $assignedEmail to IT Data Hub." }
+            if ($fbRes -and $fbRes.skipped) {
+                $fbSyncStatus = 'skipped'
+                Set-StepState -Key 'it_data_hub' -Status 'skipped' -Detail $fbSyncDetail
+            } elseif ($fbRes -and $fbRes.verified) {
+                $fbSyncStatus = 'completed'
+                Set-StepState -Key 'it_data_hub' -Status 'completed' -Detail $fbSyncDetail
+            } else {
+                $fbSyncStatus = 'warning'
+                Set-StepState -Key 'it_data_hub' -Status 'warning' -Detail "Sync completed with verification warning: $fbSyncDetail"
+            }
+            Add-ProvisionLog "[Step 7] IT Data Hub (Firebase): [$fbSyncStatus] $fbSyncDetail"
+        }
+        catch {
+            $fbSyncStatus = 'warning'
+            $fbSyncDetail = "Non-blocking sync warning: $($_.Exception.Message)"
+            Set-StepState -Key 'it_data_hub' -Status 'warning' -Detail $fbSyncDetail
+            Add-ProvisionLog "[Step 7] WARNING: IT Data Hub (Firebase) sync failed (non-blocking): $($_.Exception.Message)"
+        }
+    } else {
+        Set-StepState -Key 'it_data_hub' -Status 'skipped' -Detail $fbSyncDetail
+    }
+    # ==========================================================================
+    #  STEP 8: Finalize, Audit Log, DQ Completion Email & Cache Refresh
+    # ==========================================================================
+    Set-StepState -Key 'finalize' -Status 'running' -Detail 'Writing audit log, sending completion email & refreshing caches...' -CurrentStage 'Step 8: Finalizing & Sending Notifications'
 
     # 7a. Append standard block to C:\PS\KeithNewUserLog.txt
     try {
@@ -1891,6 +1956,7 @@ License Bundle     : $licenseBundle ($licenseLabel)
 Teams Phone        : $(if ($teamsPhoneRaw) { $teamsPhoneRaw } else { 'None' })
 M365 Groups        : $(if ($m365Groups.Count -gt 0) { $m365Groups -join ', ' } else { 'None' })
 KEITH Engage       : $keithEngageDetail (KEITH-Only)
+IT Data Hub        : $fbSyncDetail (KEITH-Only)
 Distribution Lists : $(if ($distributionLists.Count -gt 0) { $distributionLists -join ', ' } else { 'None' })
 Shared Mailboxes   : $(if ($sharedMailboxes.Count -gt 0) { $sharedMailboxes -join ', ' } else { 'None' })
 Step Outcomes      :
@@ -1965,52 +2031,6 @@ $stepSummaryLines
         }
     }
 
-    # 7c-2. Sync new hire to Firebase IT Data Hub (itdatahub only; non-blocking)
-    $fbSyncScript = 'C:\PS\Sync-KeithFirebaseDirectory.ps1'
-    if (Test-Path -LiteralPath $fbSyncScript -PathType Leaf) {
-        try {
-            $fbLoc = if ($payload -and $payload.location) { [string]$payload.location }
-                     elseif ($hrData -and $hrData.location) { [string]$hrData.location }
-                     else { '' }
-            $fbMgr      = if ($hrData -and $hrData.supervisorName)  { [string]$hrData.supervisorName }  else { '' }
-            $fbMgrEmail = if ($hrData -and $hrData.supervisorEmail) { [string]$hrData.supervisorEmail } else { '' }
-            $fbLic      = if ($itData -and $itData.licenseBundle)   { [string]$itData.licenseBundle }
-                          elseif ($itData -and $itData.licenseSku)  { [string]$itData.licenseSku }
-                          else { '' }
-            $fbMfa      = if ($itData -and [bool]$itData.addToNoMfaGroup) { 'No' } else { 'Yes' }
-            $fbPhone    = if ($itData -and $itData.teamsPhoneNumber) { [string]$itData.teamsPhoneNumber } else { '' }
-            $fbGroups   = @($department, $fbLoc | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Unique)
-
-            $fbParams = @{
-                Action            = 'Onboard'
-                Email             = [string]$assignedEmail
-                DisplayName       = [string]$employeeName
-                Title             = [string]$title
-                Department        = [string]$department
-                Location          = $fbLoc
-                Manager           = $fbMgr
-                ManagerEmail      = $fbMgrEmail
-                StartDate         = [string]$startDate
-                TeamsGroups       = $fbGroups
-                LicenseTier       = $fbLic
-                MfaEnabled        = $fbMfa
-                AssignedDate      = (Get-Date).ToString('yyyy-MM-dd')
-                PhoneNumber       = $fbPhone
-                PhoneSystems      = if ($fbPhone) { 'On' } else { '' }
-                AudioConferencing = if ($fbPhone) { 'Off' } else { '' }
-            }
-            $fbRes = & $fbSyncScript @fbParams
-            if ($fbRes -and $fbRes.logs) {
-                Add-ProvisionLog "[Step 7] Firebase IT Data Hub sync: $($fbRes.logs -join ' ; ')"
-            } else {
-                Add-ProvisionLog "[Step 7] Firebase IT Data Hub sync completed for $assignedEmail."
-            }
-        }
-        catch {
-            Add-ProvisionLog "[Step 7] WARNING: Firebase IT Data Hub sync failed (non-blocking): $($_.Exception.Message)"
-        }
-    }
-
     # 7d. Finalize job status JSON & submissions.json ledger
     $finalState = if ($script:HasWarnings) { 'CompletedWithWarnings' } else { 'Completed' }
     $completedIso = (Get-Date).ToUniversalTime().ToString('o')
@@ -2033,6 +2053,8 @@ $stepSummaryLines
         dqEmailSent        = $dqSent
         keithEngageStatus  = $keithEngageStatus
         keithEngageDetail  = $keithEngageDetail
+        itDataHubStatus    = $fbSyncStatus
+        itDataHubDetail    = $fbSyncDetail
         executionLog       = @($script:LogBuffer.ToArray())
     }
 
