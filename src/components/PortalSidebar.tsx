@@ -85,6 +85,12 @@ export default function PortalSidebar({
       badge: activeTempLeaveCount,
       badgeTone: 'amber',
     },
+    {
+      id: 'offboard',
+      label: 'Employee Offboarding',
+      icon: UserMinus,
+      accent: 'coral',
+    },
   ];
 
   const itOperationItems: SidebarNavItem[] = [
@@ -94,12 +100,6 @@ export default function PortalSidebar({
       icon: UserCheck,
       badge: pendingHandoffCount,
       badgeTone: 'amber',
-    },
-    {
-      id: 'offboard',
-      label: 'Employee Offboarding',
-      icon: UserMinus,
-      accent: 'coral',
     },
     {
       id: 'no-mfa',

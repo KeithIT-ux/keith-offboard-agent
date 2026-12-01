@@ -894,9 +894,14 @@ try {
                 }
 
                 $execMap = @{
-                    'denglish@keithteam.com' = 'Doyle English'
-                    'amorales@keithteam.com' = 'Alexis Morales'
-                    'dbrown@keithteam.com'   = "D'Angelo Brown"
+                    'denglish@keithteam.com'    = 'Doyle English'
+                    'amorales@keithteam.com'    = 'Alexis Morales'
+                    'dbrown@keithteam.com'      = "D'Angelo Brown"
+                    'nconnors@keithteam.com'    = 'Nicole Connors'
+                    'rmagee@keithteam.com'      = 'Rori Magee'
+                    'jwerthaiser@keithteam.com' = 'Julia Werthaiser'
+                    'ldintelman@keithteam.com'  = 'Liza Dintelman'
+                    'jgargiulo@keithteam.com'   = 'Jessi Gargiulo'
                 }
                 $subEmailKey = ([string]$SubmittedBy).Trim().ToLowerInvariant()
                 $execDisplay = if ($execMap.ContainsKey($subEmailKey)) { $execMap[$subEmailKey] } else { [string]$SubmittedBy }

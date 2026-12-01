@@ -5003,8 +5003,8 @@ function Invoke-KeithPortalApiRoute {
     if ($method -eq 'POST' -and $path -eq '/api/submissions') {
         $callerEmail = $Request.Headers['x-keith-user-email']
         $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
-        if ($role -ne 'IT') {
-            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ error = 'Only IT Admins may append Offboarding ledger records.' } -StatusCode 403
+        if ($role -eq 'Unauthorized') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ error = 'Unauthorized caller.' } -StatusCode 403
             return $true
         }
         $body = Read-KeithHttpBodyJson -Request $Request
@@ -5013,6 +5013,10 @@ function Invoke-KeithPortalApiRoute {
             return $true
         }
         $rec = if ($body.record) { $body.record } else { $body }
+        if ($role -ne 'IT' -and -not ($role -eq 'HR' -and [string]$rec.workflowType -eq 'Offboarding')) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ error = 'Only IT Admins (or HR for Employee Offboarding) may append ledger records.' } -StatusCode 403
+            return $true
+        }
         if ([string]$rec.workflowType -eq 'Onboarding') {
             if (-not ($rec.PSObject.Properties.Name -contains 'isDryRun')) {
                 $rec | Add-Member -NotePropertyName isDryRun -NotePropertyValue $false -Force

@@ -155,7 +155,7 @@ function getViewContextMeta(
         ? { section: 'IT OPERATIONS', title: 'IT Onboarding Queue', subtitle: 'Part 2 Provisioning' }
         : { section: 'IT OPERATIONS', title: 'IT Onboarding Queue' };
     case 'offboard':
-      return { section: 'IT OPERATIONS', title: 'Employee Offboarding' };
+      return { section: 'HR WORKSPACE', title: 'Employee Offboarding' };
     case 'no-mfa':
       return { section: 'IT OPERATIONS', title: 'No-MFA PC Staging' };
     case 'drive-access':
@@ -479,7 +479,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   useEffect(() => {
     if (currentUser.role === 'HR') {
       setPreviewAsHr(false);
-      setActiveTab((prev) => (prev === 'hr-history' ? 'hr-history' : 'hr-new-hire'));
+      setActiveTab((prev) => (prev === 'hr-history' || prev === 'profile-change' || prev === 'temp-leave' || prev === 'offboard' ? prev : 'hr-new-hire'));
     }
   }, [currentUser.role]);
 
@@ -578,7 +578,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   const handleTogglePreviewAsHr = () => {
     if (!isAuthenticatedIt) return;
     if (!previewAsHr) {
-      if (activeTab !== 'hr-new-hire' && activeTab !== 'hr-history' && activeTab !== 'profile-change' && activeTab !== 'temp-leave') {
+      if (activeTab !== 'hr-new-hire' && activeTab !== 'hr-history' && activeTab !== 'profile-change' && activeTab !== 'temp-leave' && activeTab !== 'offboard') {
         setLastItTab(activeTab);
         setActiveTab('hr-new-hire');
       }
@@ -590,7 +590,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
   };
 
   const handleSelectTab = (tab: PortalTabId) => {
-    if (effectiveRole === 'HR' && tab !== 'hr-new-hire' && tab !== 'hr-history' && tab !== 'profile-change' && tab !== 'temp-leave') {
+    if (effectiveRole === 'HR' && tab !== 'hr-new-hire' && tab !== 'hr-history' && tab !== 'profile-change' && tab !== 'temp-leave' && tab !== 'offboard') {
       return;
     }
     setActiveTab(tab);
@@ -673,7 +673,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
       activeTab === 'no-mfa' ||
       activeTab === 'drive-access');
 
-  const isOffboardView = effectiveRole === 'IT' && activeTab === 'offboard';
+  const isOffboardView = activeTab === 'offboard';
   const displayedContextRunMode: OffboardRunMode = isPart2DryRunLocked ? 'DryRun' : itRunMode;
 
   return (
@@ -937,7 +937,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
           )}
 
           {/* IT OPERATIONS — Employee Offboarding (Rendered ONLY when effectiveRole === 'IT') */}
-          {effectiveRole === 'IT' && activeTab === 'offboard' && (
+          {activeTab === 'offboard' && (
             <div className="mx-auto max-w-[1440px] px-6 py-6">
               <KeithOffboardModal
                 inline
@@ -946,16 +946,18 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
                 defaultSubmitter={currentUser.email}
                 authenticatedEmail={currentUser.email}
                 authenticatedName={currentUser.displayName}
-                defaultRunMode={itRunMode}
-                runMode={itRunMode}
-                onChangeRunMode={setItRunMode}
+                defaultRunMode={effectiveRole === 'IT' ? itRunMode : 'LiveWebhook'}
+                runMode={effectiveRole === 'IT' ? itRunMode : 'LiveWebhook'}
+                onChangeRunMode={effectiveRole === 'IT' ? setItRunMode : undefined}
                 onRecordSubmission={handleRecordOffboard}
                 onLiveJobFinished={() => {
                   void refreshSubmissions();
-                  // Invoke-KeithOffboard.ps1 Stage 9 already refreshes onboard-options.json;
-                  // pull cached /api/onboard-options (WITHOUT ?refresh=1) + live No-MFA list.
+                  // Invoke-KeithOffboard.ps1 Stage 10 already refreshes onboard-options.json;
+                  // pull cached /api/onboard-options (WITHOUT ?refresh=1) + IT-only No-MFA refresh.
                   void loadOnboardOptions(false).then(() => {
-                    void handleRefreshNoMfaMembers();
+                    if (effectiveRole === 'IT') {
+                      void handleRefreshNoMfaMembers();
+                    }
                   });
                 }}
               />
