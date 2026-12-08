@@ -96,6 +96,126 @@ const CHANGE_TYPE_OPTIONS = [
   'Other',
 ] as const;
 
+const BATCH_CHANGE_TYPE_OPTIONS = [
+  'Supervisor Transfer',
+  'Department Transfer',
+  'Office Transfer',
+  'Title Change',
+  'Other',
+] as const;
+
+const NICKNAME_GROUPS: string[][] = [
+  ['andy', 'andrew', 'andres'],
+  ['mike', 'michael'],
+  ['bill', 'billy', 'will', 'william'],
+  ['bob', 'bobby', 'rob', 'robert'],
+  ['jim', 'jimmy', 'james'],
+  ['chris', 'christopher'],
+  ['dan', 'danny', 'daniel'],
+  ['dave', 'david'],
+  ['matt', 'matthew'],
+  ['nick', 'nicholas'],
+  ['steve', 'steven', 'stephen'],
+  ['tom', 'tommy', 'thomas'],
+  ['tony', 'anthony'],
+  ['alex', 'alexander', 'alexandra'],
+  ['ben', 'benjamin'],
+  ['ed', 'eddie', 'edward'],
+  ['greg', 'gregory'],
+  ['jeff', 'jeffrey'],
+  ['joe', 'joey', 'joseph'],
+  ['josh', 'joshua'],
+  ['ken', 'kenny', 'kenneth'],
+  ['sam', 'samuel', 'samantha'],
+  ['tim', 'timothy'],
+  ['liz', 'beth', 'elizabeth'],
+  ['kate', 'katie', 'kaitlyn', 'katherine', 'catherine'],
+  ['jen', 'jenny', 'jennifer'],
+  ['steph', 'stephanie'],
+  ['cj', 'c.j.'],
+];
+
+function normalizePersonToken(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/,.*$/, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function areFirstNamesCompatible(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 3 && b.startsWith(a)) return true;
+  if (b.length >= 3 && a.startsWith(b)) return true;
+  return NICKNAME_GROUPS.some((grp) => grp.includes(a) && grp.includes(b));
+}
+
+function matchPastedNamesToDirectory(
+  rawText: string,
+  directory: LifecycleDirectoryUser[],
+): { matched: LifecycleDirectoryUser[]; unmatched: string[] } {
+  const rawLines = rawText
+    .split(/\r?\n|;/)
+    .map((line) =>
+      line
+        .replace(/^\s*[-*•–—]+\s*/, '')
+        .replace(/^\s*\d+[.)]\s*/, '')
+        .trim(),
+    )
+    .filter(Boolean);
+
+  const matched: LifecycleDirectoryUser[] = [];
+  const seenAliases = new Set<string>();
+  const unmatched: string[] = [];
+
+  for (const line of rawLines) {
+    const low = line.toLowerCase();
+    const norm = normalizePersonToken(line);
+    if (!norm) continue;
+
+    // 1. Exact email, alias, or normalized full name
+    let hit = directory.find(
+      (u) =>
+        u.email.toLowerCase() === low ||
+        u.alias.toLowerCase() === low ||
+        normalizePersonToken(u.displayName || u.name) === norm,
+    );
+
+    // 2. First + Last with nickname / prefix support (unambiguous match only)
+    if (!hit) {
+      const parts = norm.split(' ').filter(Boolean);
+      if (parts.length >= 2) {
+        const first = parts[0];
+        const last = parts[parts.length - 1];
+        const candidates = directory.filter((u) => {
+          const uNorm = normalizePersonToken(u.displayName || u.name);
+          const uParts = uNorm.split(' ').filter(Boolean);
+          if (uParts.length < 2) return false;
+          const uFirst = uParts[0];
+          const uLast = uParts[uParts.length - 1];
+          return uLast === last && areFirstNamesCompatible(first, uFirst);
+        });
+        if (candidates.length === 1) {
+          hit = candidates[0];
+        }
+      }
+    }
+
+    if (hit) {
+      if (!seenAliases.has(hit.alias.toLowerCase())) {
+        seenAliases.add(hit.alias.toLowerCase());
+        matched.push(hit);
+      }
+    } else {
+      unmatched.push(line);
+    }
+  }
+
+  return { matched, unmatched };
+}
+
 const PROFILE_DEPARTMENTS = [
   'CEI',
   'Civil',
@@ -213,10 +333,15 @@ export default function ProfileChangeWorkspace({
   const isDryRun = effectiveRole === 'IT' && runMode === 'DryRun';
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  // Employee selection
+  // Mode & Employee selection (Single vs. Group / Batch)
+  const [updateMode, setUpdateMode] = useState<'single' | 'batch'>('single');
   const [empQuery, setEmpQuery] = useState('');
   const [empDropdownOpen, setEmpDropdownOpen] = useState(false);
   const [selectedEmp, setSelectedEmp] = useState<LifecycleDirectoryUser | null>(null);
+  const [batchEmployees, setBatchEmployees] = useState<LifecycleDirectoryUser[]>([]);
+  const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [unmatchedPasted, setUnmatchedPasted] = useState<string[]>([]);
 
   // Change types & timing
   const [changeTypes, setChangeTypes] = useState<string[]>([]);
@@ -385,9 +510,73 @@ export default function ProfileChangeWorkspace({
       .slice(0, 15);
   }, [directory, empQuery]);
 
+  const handleSwitchUpdateMode = (nextMode: 'single' | 'batch') => {
+    if (nextMode === updateMode) return;
+    setUpdateMode(nextMode);
+    setSubmitError(null);
+    setScheduledBanner(null);
+    setUnmatchedPasted([]);
+    setEmpDropdownOpen(false);
+    if (nextMode === 'batch') {
+      setChangeTypes((prev) =>
+        prev.filter((t) => (BATCH_CHANGE_TYPE_OPTIONS as readonly string[]).includes(t)),
+      );
+      if (selectedEmp && batchEmployees.length === 0) {
+        setBatchEmployees([selectedEmp]);
+      }
+      setEmpQuery('');
+    } else {
+      if (!selectedEmp && batchEmployees.length > 0) {
+        handleSelectEmployee(batchEmployees[0]);
+      }
+    }
+  };
+
+  const addBatchEmployee = (u: LifecycleDirectoryUser) => {
+    setBatchEmployees((prev) =>
+      prev.some((x) => x.alias.toLowerCase() === u.alias.toLowerCase()) ? prev : [...prev, u],
+    );
+    setEmpQuery('');
+  };
+
+  const removeBatchEmployee = (alias: string) => {
+    setBatchEmployees((prev) => prev.filter((x) => x.alias.toLowerCase() !== alias.toLowerCase()));
+  };
+
+  const handleMatchPastedNames = () => {
+    if (!pasteText.trim()) return;
+    const { matched, unmatched } = matchPastedNamesToDirectory(pasteText, directory);
+    if (matched.length > 0) {
+      setBatchEmployees((prev) => {
+        const next = [...prev];
+        for (const m of matched) {
+          if (!next.some((x) => x.alias.toLowerCase() === m.alias.toLowerCase())) {
+            next.push(m);
+          }
+        }
+        return next;
+      });
+    }
+    setUnmatchedPasted(unmatched);
+    if (unmatched.length === 0) {
+      setPasteText('');
+      setPasteBoxOpen(false);
+    }
+  };
+
+  const batchAliasSet = useMemo(
+    () => new Set(batchEmployees.map((u) => u.alias.toLowerCase())),
+    [batchEmployees],
+  );
+
+  const hasTargetSelection = updateMode === 'batch' ? batchEmployees.length > 0 : Boolean(selectedEmp);
+
   const filteredSupervisors = useMemo(() => {
     const q = supQuery.trim().toLowerCase();
-    const pool = directory.filter((u) => !selectedEmp || u.alias !== selectedEmp.alias);
+    const pool = directory.filter((u) => {
+      if (updateMode === 'single') return !selectedEmp || u.alias !== selectedEmp.alias;
+      return true;
+    });
     if (!q) return pool.slice(0, 15);
     return pool
       .filter(
@@ -518,11 +707,88 @@ export default function ProfileChangeWorkspace({
       ? resolvedOffice
       : selectedEmp?.office || 'Pompano Beach';
 
-  const canSubmit = Boolean(selectedEmp && previewDiffs.length > 0 && !submitting);
+  const batchPreviewEntries = useMemo(() => {
+    if (updateMode !== 'batch' || batchEmployees.length === 0) return [];
+    return batchEmployees.map((emp) => {
+      const rows: Array<{ field: string; before: string; after: string }> = [];
+      let selfSupWarning = false;
+
+      if (changeTypes.includes('Supervisor Transfer') && selectedSup) {
+        if (emp.email.toLowerCase() === selectedSup.email.toLowerCase()) {
+          selfSupWarning = true;
+        } else if ((emp.managerEmail || '').toLowerCase() !== selectedSup.email.toLowerCase()) {
+          rows.push({
+            field: 'Supervisor',
+            before: emp.managerName || '(Not Set)',
+            after: selectedSup.displayName || selectedSup.name,
+          });
+        }
+      }
+      if (changeTypes.includes('Department Transfer') && resolvedDept) {
+        if ((emp.department || '').trim().toLowerCase() !== resolvedDept.trim().toLowerCase()) {
+          rows.push({
+            field: 'Department',
+            before: emp.department || '(Blank)',
+            after: resolvedDept,
+          });
+        }
+      }
+      if (changeTypes.includes('Office Transfer') && resolvedOffice) {
+        if (normalizeOfficeChoice(emp.office).toLowerCase() !== resolvedOffice.trim().toLowerCase()) {
+          rows.push({
+            field: 'Office & E911',
+            before: emp.office || '(Blank)',
+            after: resolvedOffice,
+          });
+        }
+      }
+      if (changeTypes.includes('Title Change') && newTitle.trim()) {
+        if ((emp.title || '').trim() !== newTitle.trim()) {
+          rows.push({
+            field: 'Title',
+            before: emp.title || '(Blank)',
+            after: newTitle.trim(),
+          });
+        }
+      }
+      if (changeTypes.includes('Other') && otherNotes.trim()) {
+        rows.push({
+          field: 'Note',
+          before: '-',
+          after: otherNotes.trim(),
+        });
+      }
+
+      return { emp, rows, selfSupWarning };
+    });
+  }, [
+    updateMode,
+    batchEmployees,
+    changeTypes,
+    selectedSup,
+    resolvedDept,
+    resolvedOffice,
+    newTitle,
+    otherNotes,
+  ]);
+
+  const batchActionableEmployees = useMemo(
+    () => batchPreviewEntries.filter((e) => e.rows.length > 0).map((e) => e.emp),
+    [batchPreviewEntries],
+  );
+
+  const canSubmit =
+    updateMode === 'batch'
+      ? Boolean(batchActionableEmployees.length > 0 && !submitting)
+      : Boolean(selectedEmp && previewDiffs.length > 0 && !submitting);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedEmp || previewDiffs.length === 0) return;
+    if (updateMode === 'batch') {
+      if (batchActionableEmployees.length === 0) return;
+    } else if (!selectedEmp || previewDiffs.length === 0) {
+      return;
+    }
 
     setSubmitting(true);
     setSubmitError(null);
@@ -532,7 +798,10 @@ export default function ProfileChangeWorkspace({
     if (changeTypes.includes('Title Change') && newTitle.trim()) {
       changesPayload.title = newTitle.trim();
     }
-    if (changeTypes.includes('Licenses / Certs') || changeTypes.includes('Signature Change')) {
+    if (
+      updateMode === 'single' &&
+      (changeTypes.includes('Licenses / Certs') || changeTypes.includes('Signature Change'))
+    ) {
       changesPayload.fax = resolvedCerts;
     }
     if (changeTypes.includes('Department Transfer') && resolvedDept) {
@@ -544,13 +813,18 @@ export default function ProfileChangeWorkspace({
     if (changeTypes.includes('Supervisor Transfer') && selectedSup) {
       changesPayload.supervisorEmail = selectedSup.email;
     }
-    if (changeTypes.includes('First Name Change') && newFirstName.trim()) {
+    if (updateMode === 'single' && changeTypes.includes('First Name Change') && newFirstName.trim()) {
       changesPayload.firstName = newFirstName.trim();
     }
-    if (changeTypes.includes('Last Name Change') && newLastName.trim()) {
+    if (updateMode === 'single' && changeTypes.includes('Last Name Change') && newLastName.trim()) {
       changesPayload.lastName = newLastName.trim();
     }
-    const combinedNotes = [signatureNotes.trim(), otherNotes.trim()].filter(Boolean).join(' | ');
+    const combinedNotes = [
+      updateMode === 'single' ? signatureNotes.trim() : '',
+      otherNotes.trim(),
+    ]
+      .filter(Boolean)
+      .join(' | ');
     if (combinedNotes) {
       changesPayload.signatureNotes = combinedNotes;
     }
@@ -566,23 +840,50 @@ export default function ProfileChangeWorkspace({
       scheduledForUtc = localDt.toISOString();
     }
 
+    const batchSummaryLabel =
+      updateMode === 'batch'
+        ? `Group Update (${batchActionableEmployees.length} Employees)`
+        : selectedEmp!.displayName || selectedEmp!.name;
+
     try {
       const resp = await fetch('/api/profile-change/submit', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({
-          employeeName: selectedEmp.displayName || selectedEmp.name,
-          employeeAlias: selectedEmp.alias,
-          employeeEmail: selectedEmp.email,
-          effectiveDate,
-          executionMode: isDryRun ? 'Immediate' : executionMode,
-          scheduledForUtc,
-          changeTypes,
-          changes: changesPayload,
-          isDryRun,
-          submittedByName: currentUser.displayName,
-          submittedByEmail: currentUser.email,
-        }),
+        body: JSON.stringify(
+          updateMode === 'batch'
+            ? {
+                batchMode: true,
+                employees: batchActionableEmployees.map((u) => ({
+                  name: u.displayName || u.name,
+                  alias: u.alias,
+                  email: u.email,
+                })),
+                employeeName: batchSummaryLabel,
+                employeeAlias: `batch-${batchActionableEmployees.length}`,
+                employeeEmail: `${batchActionableEmployees.length} employees`,
+                effectiveDate,
+                executionMode: isDryRun ? 'Immediate' : executionMode,
+                scheduledForUtc,
+                changeTypes,
+                changes: changesPayload,
+                isDryRun,
+                submittedByName: currentUser.displayName,
+                submittedByEmail: currentUser.email,
+              }
+            : {
+                employeeName: selectedEmp!.displayName || selectedEmp!.name,
+                employeeAlias: selectedEmp!.alias,
+                employeeEmail: selectedEmp!.email,
+                effectiveDate,
+                executionMode: isDryRun ? 'Immediate' : executionMode,
+                scheduledForUtc,
+                changeTypes,
+                changes: changesPayload,
+                isDryRun,
+                submittedByName: currentUser.displayName,
+                submittedByEmail: currentUser.email,
+              },
+        ),
       });
       const data = (await resp.json()) as {
         ok?: boolean;
@@ -597,7 +898,7 @@ export default function ProfileChangeWorkspace({
 
       if (data.scheduled && data.jobId) {
         setScheduledBanner(
-          `Scheduled automated profile change ${data.jobId} for ${selectedEmp.displayName || selectedEmp.name} on ${effectiveDate} at ${scheduledTime}.`,
+          `Scheduled automated profile change ${data.jobId} for ${batchSummaryLabel} on ${effectiveDate} at ${scheduledTime}.`,
         );
         void loadScheduledJobs();
       } else if (data.jobId) {
@@ -681,10 +982,108 @@ export default function ProfileChangeWorkspace({
         <form onSubmit={handleSubmit} className="space-y-5 lg:col-span-7">
           {/* Card 1: Employee & Effective Date */}
           <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#4C4256]">
-              <Users className="h-4 w-4 text-[#327864]" />
-              1. Select Employee (Live M365 & AD Directory)
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#4C4256]">
+                <Users className="h-4 w-4 text-[#327864]" />
+                {updateMode === 'batch'
+                  ? '1. Select Employees — Group / Batch Update'
+                  : '1. Select Employee (Live M365 & AD Directory)'}
+              </div>
+
+              <div className="inline-flex rounded-xl border border-gray-200 bg-[#F8FAFC] p-0.5 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchUpdateMode('single')}
+                  className={`rounded-lg px-3 py-1 transition ${
+                    updateMode === 'single'
+                      ? 'bg-[#4C4256] text-white shadow-2xs'
+                      : 'text-[#4C4256] hover:bg-white'
+                  }`}
+                >
+                  Single Employee
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchUpdateMode('batch')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 transition ${
+                    updateMode === 'batch'
+                      ? 'bg-[#327864] text-white shadow-2xs'
+                      : 'text-[#4C4256] hover:bg-white'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  Group / Batch
+                  {batchEmployees.length > 0 && (
+                    <span className="ml-0.5 rounded-full bg-white/25 px-1.5 py-0.2 text-[10px]">
+                      {batchEmployees.length}
+                    </span>
+                  )}
+                </button>
+              </div>
             </div>
+
+            {updateMode === 'batch' && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#327864]/20 bg-[#327864]/5 px-3.5 py-2 text-xs text-[#4C4256]">
+                <span>
+                  Apply one shared supervisor, department, office, or title change to multiple employees in a{' '}
+                  <strong>single Entra Delta Sync</strong>.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPasteBoxOpen((o) => !o)}
+                  className="shrink-0 rounded-lg border border-[#327864] bg-white px-2.5 py-1 text-xs font-bold text-[#327864] hover:bg-[#327864] hover:text-white transition"
+                >
+                  {pasteBoxOpen ? 'Hide Paste Box' : 'Paste Names from Email'}
+                </button>
+              </div>
+            )}
+
+            {updateMode === 'batch' && pasteBoxOpen && (
+              <div className="mb-3 space-y-2 rounded-xl border border-gray-200 bg-[#F8FAFC] p-3">
+                <label className="block text-xs font-bold text-[#4C4256]">
+                  Paste bulleted or newline-separated employee names (e.g. from HR email):
+                </label>
+                <textarea
+                  rows={4}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder={'- Andrew Hunter\n- Andy Perez\n- Mike Sotiriou\n- CJ Smith'}
+                  className="w-full rounded-lg border border-gray-300 bg-white p-2.5 text-xs text-[#1f1b24] focus:border-[#327864] focus:outline-none"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-gray-500">
+                    Auto-strips bullets & matches common nicknames against live KEITH directory.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleMatchPastedNames}
+                    disabled={!pasteText.trim()}
+                    className="rounded-lg bg-[#327864] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#276050] disabled:opacity-45"
+                  >
+                    Match & Add Employees
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {updateMode === 'batch' && unmatchedPasted.length > 0 && (
+              <div className="mb-3 flex items-start justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <div>
+                  <span className="font-bold">Could not auto-match ({unmatchedPasted.length}): </span>
+                  <span>{unmatchedPasted.join(', ')}</span>
+                  <div className="mt-0.5 text-[11px] text-amber-800">
+                    Search and add these manually below if needed.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnmatchedPasted([])}
+                  className="text-amber-700 hover:text-amber-950"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
@@ -696,7 +1095,11 @@ export default function ProfileChangeWorkspace({
                   setEmpQuery(e.target.value);
                   setEmpDropdownOpen(true);
                 }}
-                placeholder="Search KEITH employee by name, email, or department..."
+                placeholder={
+                  updateMode === 'batch'
+                    ? 'Search and click employees to add to this batch...'
+                    : 'Search KEITH employee by name, email, or department...'
+                }
                 className="w-full rounded-xl border border-gray-300 bg-white py-2 pl-9 pr-9 text-sm text-[#1f1b24] focus:border-[#327864] focus:outline-none"
               />
               {empQuery && (
@@ -704,8 +1107,10 @@ export default function ProfileChangeWorkspace({
                   type="button"
                   onClick={() => {
                     setEmpQuery('');
-                    setSelectedEmp(null);
-                    setChangeTypes([]);
+                    if (updateMode === 'single') {
+                      setSelectedEmp(null);
+                      setChangeTypes([]);
+                    }
                   }}
                   className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600"
                 >
@@ -715,35 +1120,68 @@ export default function ProfileChangeWorkspace({
 
               {empDropdownOpen && filteredEmployees.length > 0 && (
                 <div className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-gray-200 bg-white py-1 shadow-lg">
-                  {filteredEmployees.map((u) => (
-                    <button
-                      key={u.alias}
-                      type="button"
-                      onClick={() => handleSelectEmployee(u)}
-                      className="flex w-full items-center justify-between px-3.5 py-2 text-left text-sm hover:bg-[#327864]/8"
-                    >
-                      <div>
-                        <div className="font-semibold text-[#4C4256]">
-                          {u.displayName || u.name}
-                          {u.fax && (
-                            <span className="ml-1.5 rounded bg-[#A0DDCF]/45 px-1.5 py-0.5 text-[10px] font-bold text-[#327864]">
-                              {u.fax}
-                            </span>
-                          )}
+                  {filteredEmployees.map((u) => {
+                    const alreadyInBatch =
+                      updateMode === 'batch' && batchAliasSet.has(u.alias.toLowerCase());
+                    return (
+                      <button
+                        key={u.alias}
+                        type="button"
+                        onClick={() => {
+                          if (updateMode === 'batch') {
+                            if (alreadyInBatch) {
+                              removeBatchEmployee(u.alias);
+                            } else {
+                              addBatchEmployee(u);
+                            }
+                          } else {
+                            handleSelectEmployee(u);
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between px-3.5 py-2 text-left text-sm hover:bg-[#327864]/8 ${
+                          alreadyInBatch ? 'bg-[#327864]/6' : ''
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center gap-1.5 font-semibold text-[#4C4256]">
+                            {u.displayName || u.name}
+                            {alreadyInBatch && (
+                              <span className="inline-flex items-center gap-0.5 rounded bg-[#327864] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                <Check className="h-2.5 w-2.5" /> Selected
+                              </span>
+                            )}
+                            {u.fax && (
+                              <span className="rounded bg-[#A0DDCF]/45 px-1.5 py-0.5 text-[10px] font-bold text-[#327864]">
+                                {u.fax}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-gray-500">
+                            {u.title || 'Staff'} · {u.department || 'KEITH'}
+                            {u.office ? ` · ${u.office}` : ''}
+                            {u.managerName ? ` · Sup: ${u.managerName}` : ''}
+                          </div>
                         </div>
-                        <div className="text-xs text-gray-500">
-                          {u.title || 'Staff'} · {u.department || 'KEITH'}
-                          {u.office ? ` · ${u.office}` : ''}
-                        </div>
-                      </div>
-                      <span className="font-mono text-xs text-gray-400">{u.email}</span>
-                    </button>
-                  ))}
+                        <span className="font-mono text-xs text-gray-400">{u.email}</span>
+                      </button>
+                    );
+                  })}
+                  {updateMode === 'batch' && (
+                    <div className="sticky bottom-0 border-t border-gray-100 bg-gray-50 px-3 py-1.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setEmpDropdownOpen(false)}
+                        className="text-xs font-bold text-[#327864] hover:underline"
+                      >
+                        Done Selecting ({batchEmployees.length})
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            {selectedEmp && (
+            {updateMode === 'single' && selectedEmp && (
               <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl border border-[#327864]/20 bg-[#F8FAFC] p-3.5 text-xs sm:grid-cols-3">
                 <div>
                   <span className="font-semibold text-gray-400">Current Title</span>
@@ -766,6 +1204,42 @@ export default function ProfileChangeWorkspace({
                   <div className="mt-0.5 font-semibold text-[#4C4256]">
                     {selectedEmp.managerName || '(Not Set in AD)'}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {updateMode === 'batch' && batchEmployees.length > 0 && (
+              <div className="mt-4 rounded-xl border border-[#327864]/20 bg-[#F8FAFC] p-3.5">
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#4C4256]">
+                    Selected Employees ({batchEmployees.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBatchEmployees([])}
+                    className="font-semibold text-[#FC8473] hover:underline"
+                  >
+                    Clear All
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {batchEmployees.map((u) => (
+                    <span
+                      key={u.alias}
+                      title={`${u.email} · Current Supervisor: ${u.managerName || 'Not Set'}`}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[#327864]/30 bg-white px-2.5 py-1 text-xs font-semibold text-[#4C4256] shadow-2xs"
+                    >
+                      <span>{u.displayName || u.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeBatchEmployee(u.alias)}
+                        aria-label={`Remove ${u.displayName || u.name}`}
+                        className="text-gray-400 hover:text-[#FC8473]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
                 </div>
               </div>
             )}
@@ -832,16 +1306,18 @@ export default function ProfileChangeWorkspace({
           {/* Card 2: Type of Status Change (Multi-Select Chips) */}
           <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-2xs">
             <div className="mb-3 text-xs font-bold uppercase tracking-wider text-[#4C4256]">
-              3. Type of Status Change (Select All That Apply)
+              {updateMode === 'batch'
+                ? '3. Shared Change(s) to Apply to Group (Select All That Apply)'
+                : '3. Type of Status Change (Select All That Apply)'}
             </div>
             <div className="flex flex-wrap gap-2">
-              {CHANGE_TYPE_OPTIONS.map((opt) => {
+              {(updateMode === 'batch' ? BATCH_CHANGE_TYPE_OPTIONS : CHANGE_TYPE_OPTIONS).map((opt) => {
                 const active = changeTypes.includes(opt);
                 return (
                   <button
                     key={opt}
                     type="button"
-                    disabled={!selectedEmp}
+                    disabled={!hasTargetSelection}
                     onClick={() => toggleChangeType(opt)}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
                       active
@@ -857,7 +1333,7 @@ export default function ProfileChangeWorkspace({
             </div>
 
             {/* Dynamic Detail Fields */}
-            {selectedEmp && changeTypes.length > 0 && (
+            {hasTargetSelection && changeTypes.length > 0 && (
               <div className="mt-5 space-y-4 border-t border-gray-100 pt-5">
                 {changeTypes.includes('Title Change') && (
                   <div>
@@ -1119,11 +1595,17 @@ export default function ProfileChangeWorkspace({
             ) : (
               <Send className="h-4 w-4" />
             )}
-            {isDryRun
-              ? 'Run Dry-Run Profile Change Simulation'
-              : executionMode === 'Scheduled'
-                ? `Schedule Automated Change (${effectiveDate} ${scheduledTime} ET)`
-                : 'Execute & Verify Profile Change Now'}
+            {updateMode === 'batch'
+              ? isDryRun
+                ? `Run Dry-Run Batch Simulation (${batchActionableEmployees.length} Employee${batchActionableEmployees.length === 1 ? '' : 's'})`
+                : executionMode === 'Scheduled'
+                  ? `Schedule Group Change (${batchActionableEmployees.length} Employees · ${effectiveDate} ${scheduledTime} ET)`
+                  : `Execute & Verify Group Change (${batchActionableEmployees.length} Employee${batchActionableEmployees.length === 1 ? '' : 's'})`
+              : isDryRun
+                ? 'Run Dry-Run Profile Change Simulation'
+                : executionMode === 'Scheduled'
+                  ? `Schedule Automated Change (${effectiveDate} ${scheduledTime} ET)`
+                  : 'Execute & Verify Profile Change Now'}
           </button>
         </form>
 
@@ -1131,12 +1613,71 @@ export default function ProfileChangeWorkspace({
         <div className="space-y-5 lg:col-span-5">
           {/* Live Email Signature & Attribute Diff Preview */}
           <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-2xs">
-            <div className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#4C4256]">
-              <Sparkles className="h-4 w-4 text-[#327864]" />
-              Live Before → After Preview
+            <div className="mb-3 flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-[#4C4256]">
+              <span className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#327864]" />
+                {updateMode === 'batch' ? 'Live Batch Before → After Preview' : 'Live Before → After Preview'}
+              </span>
+              {updateMode === 'batch' && batchEmployees.length > 0 && (
+                <span className="rounded-full bg-[#327864]/12 px-2 py-0.5 text-[11px] font-bold text-[#327864]">
+                  {batchActionableEmployees.length}/{batchEmployees.length} to update
+                </span>
+              )}
             </div>
 
-            {selectedEmp ? (
+            {updateMode === 'batch' ? (
+              batchEmployees.length > 0 ? (
+                batchPreviewEntries.some((e) => e.rows.length > 0 || e.selfSupWarning) ? (
+                  <div className="max-h-[420px] overflow-y-auto rounded-xl border border-gray-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-[#4C4256] text-white">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">Employee</th>
+                          <th className="px-3 py-2 font-semibold">Field</th>
+                          <th className="px-3 py-2 font-semibold">Before</th>
+                          <th className="px-3 py-2 font-semibold">After</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {batchPreviewEntries.map(({ emp, rows, selfSupWarning }) =>
+                          rows.length > 0 ? (
+                            rows.map((r, idx) => (
+                              <tr key={`${emp.alias}-${r.field}-${idx}`} className="bg-white">
+                                <td className="px-3 py-2 font-bold text-[#4C4256]">
+                                  {emp.displayName || emp.name}
+                                </td>
+                                <td className="px-3 py-2 text-gray-600">{r.field}</td>
+                                <td className="px-3 py-2 text-gray-500">{r.before}</td>
+                                <td className="px-3 py-2 font-bold text-[#327864]">{r.after}</td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr key={`${emp.alias}-skip`} className="bg-gray-50/70">
+                              <td className="px-3 py-2 font-semibold text-gray-500">
+                                {emp.displayName || emp.name}
+                              </td>
+                              <td colSpan={3} className="px-3 py-2 text-gray-400 italic">
+                                {selfSupWarning
+                                  ? 'Skipped — cannot report to themselves'
+                                  : 'Skipped — already matches target value'}
+                              </td>
+                            </tr>
+                          ),
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-gray-300 p-4 text-center text-xs text-gray-500">
+                    {batchEmployees.length} employee(s) selected. Pick one or more shared change chips on the left to preview updates.
+                  </div>
+                )
+              ) : (
+                <div className="rounded-xl border border-dashed border-gray-300 p-6 text-center text-xs text-gray-500">
+                  Add employees via search or <strong>Paste Names from Email</strong> to build a group update batch.
+                </div>
+              )
+            ) : selectedEmp ? (
               <div className="space-y-4">
                 {/* Visual KEITH Email Signature Card */}
                 <div className="rounded-xl border border-[#327864]/25 bg-gradient-to-br from-[#F8FAFC] to-white p-4">

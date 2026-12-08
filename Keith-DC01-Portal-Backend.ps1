@@ -5948,7 +5948,7 @@ function Invoke-KeithPortalApiRoute {
             if ([string]$jobObj.state -eq 'Failed') {
                 $trPath = Join-Path $logsDir "lifecycle-transcript-$safeId.log"
                 if (Test-Path -LiteralPath $trPath -PathType Leaf) {
-                    $tail = @(Get-Content -LiteralPath $trPath -Tail 20 -ErrorAction SilentlyContinue)
+                    $tail = @(Get-Content -LiteralPath $trPath -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { [string]$_ })
                     $jobObj | Add-Member -NotePropertyName 'transcriptTail' -NotePropertyValue $tail -Force
                 }
             }
@@ -6026,13 +6026,41 @@ function Invoke-KeithPortalApiRoute {
             $jobId       = "KEITH-PC-$(Get-Date -Format 'yyyyMMdd')-$randHex"
             $payloadPath = Join-Path $logsDir "lifecycle-payload-$jobId.json"
 
+            $batchEmployees = @()
+            if ($body.employees) {
+                foreach ($be in @($body.employees)) {
+                    if ($be -and (-not [string]::IsNullOrWhiteSpace([string]$be.email) -or -not [string]::IsNullOrWhiteSpace([string]$be.alias))) {
+                        $batchEmployees += [ordered]@{
+                            name  = [string]$be.name
+                            alias = [string]$be.alias
+                            email = [string]$be.email
+                        }
+                    }
+                }
+            }
+            $isBatchMode = ([bool]$body.batchMode) -or ($batchEmployees.Count -gt 1)
+            if ($isBatchMode -and $batchEmployees.Count -eq 0) {
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Batch profile change requires at least one employee.' } -StatusCode 400
+                return $true
+            }
+            $resolvedEmpName  = if ($isBatchMode) {
+                Get-KeithFirstString @([string]$body.employeeName, "Group Update ($($batchEmployees.Count) Employees)")
+            } else { [string]$body.employeeName }
+            $resolvedEmpAlias = if ($isBatchMode) { "batch-$($batchEmployees.Count)" } else { [string]$body.employeeAlias }
+            $resolvedEmpEmail = if ($isBatchMode) {
+                Get-KeithFirstString @([string]$body.employeeEmail, "$($batchEmployees.Count) employees")
+            } else { [string]$body.employeeEmail }
+
             $payloadObj = [ordered]@{
                 jobId            = $jobId
                 workflowType     = 'ProfileChange'
                 isDryRun         = $isDryRun
-                employeeName     = [string]$body.employeeName
-                employeeAlias    = [string]$body.employeeAlias
-                employeeEmail    = [string]$body.employeeEmail
+                batchMode        = $isBatchMode
+                batchCount       = $batchEmployees.Count
+                employees        = @($batchEmployees)
+                employeeName     = $resolvedEmpName
+                employeeAlias    = $resolvedEmpAlias
+                employeeEmail    = $resolvedEmpEmail
                 effectiveDate    = if ($body.effectiveDate) { [string]$body.effectiveDate } else { (Get-Date -Format 'yyyy-MM-dd') }
                 executionMode    = if ($body.executionMode) { [string]$body.executionMode } else { 'Immediate' }
                 scheduledForUtc  = [string]$body.scheduledForUtc
