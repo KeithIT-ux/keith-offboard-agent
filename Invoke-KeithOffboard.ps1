@@ -956,6 +956,11 @@ try {
                 $subsJson = ConvertTo-Json -InputObject $nextSubs -Depth 12
                 Write-AtomicUtf8File -Path $subsPath -Content $subsJson
                 Add-StageLogLine -StageNumber 10 -Tag 'RUNNING' -Message 'Persisted branded Offboarding receipt to C:\PS\Logs\submissions.json (Close-Tab Hardening).'
+                try {
+                    if (Test-Path -LiteralPath 'C:\PS\Invoke-KeithAzureSqlSyncJob.ps1' -PathType Leaf) {
+                        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','C:\PS\Invoke-KeithAzureSqlSyncJob.ps1','-HandoffId',$SafeJobId,'-ReconcileFirebase') | Out-Null
+                    }
+                } catch {}
             }
             finally {
                 if ($hasLock) { try { $mutex.ReleaseMutex() } catch {} }

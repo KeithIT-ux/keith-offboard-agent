@@ -127,6 +127,13 @@ function Upsert-SubmissionRecord($Record) {
     $json = ConvertTo-Json -InputObject @($list) -Depth 10
     [System.IO.File]::WriteAllText($tmp, $json, $Utf8NoBom)
     Move-Item -LiteralPath $tmp -Destination $SubsFile -Force
+
+    try {
+        $syncId = if ($Record -is [System.Collections.IDictionary]) { [string]$Record['handoffId'] } else { [string]$Record.handoffId }
+        if ($syncId -and (Test-Path -LiteralPath 'C:\PS\Invoke-KeithAzureSqlSyncJob.ps1' -PathType Leaf)) {
+            & 'C:\PS\Invoke-KeithAzureSqlSyncJob.ps1' -HandoffId $syncId -ReconcileFirebase
+        }
+    } catch {}
 }
 
 try {

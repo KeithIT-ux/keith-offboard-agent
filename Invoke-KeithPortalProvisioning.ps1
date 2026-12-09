@@ -277,6 +277,13 @@ function Update-SubmissionsLedgerRecord {
                 $json = "[$json]"
             }
             Write-AtomicUtf8File -Path $script:SubmissionsPath -Content $json
+            if ($Patch.ContainsKey('status') -or $Patch.ContainsKey('completedAt') -or $Patch.ContainsKey('itDataHubStatus')) {
+                try {
+                    if (Test-Path -LiteralPath 'C:\PS\Invoke-KeithAzureSqlSyncJob.ps1' -PathType Leaf) {
+                        Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','C:\PS\Invoke-KeithAzureSqlSyncJob.ps1','-HandoffId',$HandoffId,'-ReconcileFirebase') | Out-Null
+                    }
+                } catch {}
+            }
         }
     }
     catch {
