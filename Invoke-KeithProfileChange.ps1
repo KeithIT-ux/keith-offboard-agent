@@ -519,7 +519,16 @@ try {
             foreach ($item in $queuedItems) {
                 $fbIdx++
                 try {
-                    $fbRes = & $fbSyncScript `
+                    if ([string]::IsNullOrWhiteSpace($fbMgrEm) -and $adUser.Manager) {
+                try {
+                    $curMgrAd = Get-ADUser -Identity $adUser.Manager -Properties mail,UserPrincipalName -ErrorAction SilentlyContinue
+                    if ($curMgrAd) {
+                        $fbMgrEm = if ($curMgrAd.mail) { [string]$curMgrAd.mail } else { [string]$curMgrAd.UserPrincipalName }
+                    }
+                } catch {}
+            }
+            Add-JobLog "[Stage 5] Sending to IT Data Hub -> Name='$fbName' | Title='$fbTitle' | Dept='$fbDept' | Loc='$fbLoc' | Mgr='$fbMgr'"
+            $fbRes = & $fbSyncScript `
                         -Action 'Update' `
                         -Email ([string]$item.Email) `
                         -PreviousEmail ([string]$item.Email) `
@@ -945,6 +954,20 @@ try {
     # ==========================================================================
     # STAGE 5: Directory Cache Refresh, Audit Ledger & IT/Teams Confirmation
     # ==========================================================================
+    # Populate afterSnapshot BEFORE Stage 5 so IT Data Hub (Firebase) receives all updated fields
+    $JobState.afterSnapshot = [ordered]@{
+        samAccountName = [string]$adUser.SamAccountName
+        displayName    = $(if ($adSplat.ContainsKey('DisplayName')) { $adSplat['DisplayName'] } else { [string]$adUser.DisplayName })
+        givenName      = $newFirst
+        surname        = $newLast
+        title          = $(if ($adSplat.ContainsKey('Title')) { $adSplat['Title'] } else { [string]$adUser.Title })
+        fax            = $(if ($clearAttrs -contains 'facsimileTelephoneNumber') { "" } elseif ($adSplat.ContainsKey('Fax')) { $adSplat['Fax'] } else { [string]$adUser.Fax })
+        department     = $(if ($adSplat.ContainsKey('Department')) { $adSplat['Department'] } else { [string]$adUser.Department })
+        office         = $(if ($adSplat.ContainsKey('Office')) { $adSplat['Office'] } else { [string]$adUser.PhysicalDeliveryOfficeName })
+        managerName    = $newMgrName
+        email          = $targetUpn
+    }
+
     # Stage 5 (idx 4): IT Data Hub (Firebase) Sync & Verify (non-blocking)
     Set-Stage 4 "running" "Syncing verified profile update to IT Data Hub (Firebase) & verifying read-back..." 90
     $fbSyncStatus   = "skipped"
@@ -1007,19 +1030,6 @@ try {
     $fbBadgeColor = if ($fbSyncStatus -eq "completed") { "#327864" } else { "#D97706" }
     $fbEmailRowHtml = "<tr><td style=`"padding:8px 12px;border:1px solid #e5e7eb;font-weight:700;color:#4C4256;`">IT Data Hub (Firebase)</td><td style=`"padding:8px 12px;border:1px solid #e5e7eb;color:#6b7280;`">Auto-Sync (itdatahub)</td><td style=`"padding:8px 12px;border:1px solid #e5e7eb;font-weight:700;color:$fbBadgeColor;`">$(ConvertTo-HtmlSafe $fbSyncDetail)</td></tr>"
     Set-Stage 5 "running" "Refreshing portal cache and sending IT/Teams confirmations..." 96
-
-    $JobState.afterSnapshot = [ordered]@{
-        samAccountName = [string]$adUser.SamAccountName
-        displayName    = $(if ($adSplat.ContainsKey('DisplayName')) { $adSplat['DisplayName'] } else { [string]$adUser.DisplayName })
-        givenName      = $newFirst
-        surname        = $newLast
-        title          = $(if ($adSplat.ContainsKey('Title')) { $adSplat['Title'] } else { [string]$adUser.Title })
-        fax            = $(if ($clearAttrs -contains 'facsimileTelephoneNumber') { "" } elseif ($adSplat.ContainsKey('Fax')) { $adSplat['Fax'] } else { [string]$adUser.Fax })
-        department     = $(if ($adSplat.ContainsKey('Department')) { $adSplat['Department'] } else { [string]$adUser.Department })
-        office         = $(if ($adSplat.ContainsKey('Office')) { $adSplat['Office'] } else { [string]$adUser.PhysicalDeliveryOfficeName })
-        managerName    = $newMgrName
-        email          = $targetUpn
-    }
 
     if (-not $DryRun) {
         if (Test-Path -LiteralPath "C:\PS\Export-KeithUsers.ps1") {
