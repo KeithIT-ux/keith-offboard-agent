@@ -86,7 +86,18 @@ SELECT ISNULL(CHANGE_TRACKING_CURRENT_VERSION(), 0) AS CurVer,
             }
         }
 
-        # Live AD Network Drive Sweep during FullAudit (detects even direct ADUC group changes!)
+        # Live Upstream AD + Entra ID (No MFA / Licenses / Profile) Self-Heal during FullAudit
+    if (Test-Path -LiteralPath 'C:\PS\Sync-KeithUpstreamDirectoryToAzureSql.ps1' -PathType Leaf) {
+        try {
+            $null = & 'C:\PS\Sync-KeithUpstreamDirectoryToAzureSql.ps1' -TriggerSource $TriggerSource
+        } catch {
+            try {
+                Add-Content -LiteralPath 'C:\PS\Logs\azuresql-firebase-reconciler.log' -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [$TriggerSource] Upstream AD/Entra Self-Heal warning: $($_.Exception.Message)" -Encoding UTF8
+            } catch {}
+        }
+    }
+
+    # Live AD Network Drive Sweep during FullAudit (detects even direct ADUC group changes!)
         if ($runPeriodicFull -and -not $DryRun) {
             try {
                 $drvChanges = Sync-KeithLiveAdDrivesToAzureSql -Connection $conn
