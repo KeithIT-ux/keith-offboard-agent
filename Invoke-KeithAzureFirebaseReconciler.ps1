@@ -4,7 +4,7 @@
     Watches Azure SQL CHANGE_TRACKING across m365.* & non_m365.*, runs live AD Network Drive
     membership verification, pushes/heals both existing fields and new non_m365 fields
     (networkDrives, officeFob, officeKeys, provideComputer, provideRemoteWorkstation,
-    remoteLocation, otherEquipment, fieldCrew, installMobileApps, employmentType, orientationMode),
+    remoteLocation, otherEquipment, fieldCrew, installMobileApps, orientationMode),
     verifies read-back, and logs every repair to sync.ReconciliationLog.
 #>
 param(

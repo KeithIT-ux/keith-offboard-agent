@@ -10,7 +10,6 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { ONBOARD_DRIVE_ACCESS_OPTIONS } from '../types/portal';
 import {
   Award,
-  Briefcase,
   Building2,
   Calendar,
   Check,
@@ -50,7 +49,6 @@ const PART1_SUBMIT_STAGES = [
 ];
 import {
   CERTIFICATION_ACRONYMS,
-  EMPLOYMENT_TYPE_OPTIONS,
   HARDWARE_PROVIDE_OPTIONS,
   OFFICE_FOB_OPTIONS,
   OFFICE_KEY_OPTIONS,
@@ -83,7 +81,6 @@ export function createDefaultHrInput(): HrNewHireInput {
     middleName: '',
     lastName: '',
     professionalTitle: '',
-    employmentType: 'Full-Time',
     orientationMode: 'In-Person',
     transitionNotes: '',
     proposedEmail: '',
@@ -206,7 +203,6 @@ export default function HrNewHireWizard({
       setForm({
         ...createDefaultHrInput(),
         ...editingSubmission.hrData,
-        employmentType: editingSubmission.employmentType || editingSubmission.hrData.employmentType || 'Full-Time',
         orientationMode: editingSubmission.orientationMode || editingSubmission.hrData.orientationMode || 'In-Person',
         transitionNotes: editingSubmission.transitionNotes ?? editingSubmission.hrData.transitionNotes ?? '',
       });
@@ -487,7 +483,6 @@ export default function HrNewHireWizard({
 
     const enrichedHrData: HrNewHireInput = {
       ...form,
-      employmentType: form.employmentType || 'Full-Time',
       orientationMode: form.orientationMode || 'In-Person',
       transitionNotes: form.transitionNotes.trim(),
       proposedEmail: reservedEmail,
@@ -509,7 +504,6 @@ export default function HrNewHireWizard({
       assignedEmail: reservedEmail,
       emailCollisionNote: collisionNote,
       isPrimaryEmailAvailable: isPrimaryAvail,
-      employmentType: enrichedHrData.employmentType,
       orientationMode: enrichedHrData.orientationMode,
       transitionNotes: enrichedHrData.transitionNotes,
       installMobileApps: enrichedHrData.installMobileApps,
@@ -637,7 +631,7 @@ export default function HrNewHireWizard({
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Employment &amp; Orientation</p>
                 <p className="mt-1 text-xs font-semibold text-[#4C4256]">
-                  {completedRecord.employmentType || form.employmentType} · {completedRecord.orientationMode || form.orientationMode}
+                  {completedRecord.orientationMode || form.orientationMode}
                 </p>
               </div>
               <div>
@@ -805,7 +799,7 @@ export default function HrNewHireWizard({
                 <div className="space-y-3.5" data-testid="hr-step-1">
                   <div className="border-b border-gray-100 pb-2">
                     <h3 className="text-sm font-bold text-[#4C4256]">Step 1 — Identity &amp; Role</h3>
-                    <p className="text-[11px] text-gray-500">Legal name, employment type, orientation preference, title, start date, department, and supervisor.</p>
+                    <p className="text-[11px] text-gray-500">Legal name, orientation preference, title, start date, department, and supervisor.</p>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -850,126 +844,9 @@ export default function HrNewHireWizard({
                     </div>
                   </div>
 
-                  {/* Step 1 — Live Email Availability Check Box */}
-                  <div
-                    data-testid="hr-live-email-check"
-                    className={`rounded-xl border px-3.5 py-2.5 transition ${
-                      !emailCheckEligible
-                        ? 'border-gray-200 bg-[#F8FAFC]'
-                        : aliasChecking
-                          ? 'border-[#536E83]/30 bg-[#536E83]/5'
-                          : emailPrimaryFree
-                            ? 'border-[#327864]/35 bg-[#327864]/[0.06]'
-                            : 'border-amber-300 bg-amber-50/80'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Mail
-                          className={`h-4 w-4 shrink-0 ${
-                            !emailCheckEligible
-                              ? 'text-gray-400'
-                              : emailPrimaryFree
-                                ? 'text-[#327864]'
-                                : 'text-amber-600'
-                          }`}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[11px] font-bold uppercase tracking-wide text-[#4C4256]">
-                              Live KEITH Email Check
-                            </span>
-                            {emailCheckEligible && !aliasChecking && aliasResult && (
-                              emailPrimaryFree ? (
-                                <span
-                                  data-testid="hr-email-status-green"
-                                  className="inline-flex items-center gap-1 rounded-full bg-[#327864] px-2.5 py-0.5 text-[11px] font-bold text-white"
-                                >
-                                  <CircleCheck className="h-3 w-3" />
-                                  Yes — {aliasResult.primaryEmail} is available
-                                </span>
-                              ) : (
-                                <span
-                                  data-testid="hr-email-status-amber"
-                                  className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-bold text-white"
-                                >
-                                  <ShieldAlert className="h-3 w-3" />
-                                  Fallback Assigned
-                                </span>
-                              )
-                            )}
-                            {aliasChecking && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-[#536E83]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#536E83]">
-                                <LoaderCircle className="h-3 w-3 animate-spin" /> Checking AD &amp; pending queue…
-                              </span>
-                            )}
-                          </div>
-
-                          {!emailCheckEligible ? (
-                            <p className="mt-0.5 text-xs text-gray-500">
-                              Enter at least 2 characters for First and Last Name to check live <code>@keithteam.com</code> availability.
-                            </p>
-                          ) : !aliasChecking && aliasResult ? (
-                            emailPrimaryFree ? (
-                              <p className="mt-1 font-mono text-xs font-bold text-[#327864]">
-                                Reserved Email: {aliasResult.effectiveEmail}
-                              </p>
-                            ) : (
-                              <p className="mt-1 text-xs font-semibold text-amber-900">
-                                {emailFallbackMessage}
-                              </p>
-                            )
-                          ) : null}
-                        </div>
-                      </div>
-
-                      {emailCheckEligible && (
-                        <button
-                          type="button"
-                          onClick={() => void runLiveEmailCheck(form.firstName, form.middleName, form.lastName)}
-                          disabled={aliasChecking}
-                          title="Re-check email availability against Active Directory and pending requests"
-                          data-testid="hr-email-recheck-btn"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#4C4256] hover:bg-gray-50 disabled:opacity-60"
-                        >
-                          <RefreshCw className={`h-3.5 w-3.5 ${aliasChecking ? 'animate-spin' : ''}`} />
-                          Re-Check
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Step 1 — Employment Type & HR Orientation */}
+                  {/* Step 1 — HR Orientation */}
                   <div className="space-y-3 rounded-xl border border-gray-200 bg-[#F8FAFC] p-3">
-                    <div>
-                      <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#4C4256]">
-                        <Briefcase className="h-3.5 w-3.5 text-[#327864]" />
-                        Employment Type <span className="text-[#FC8473]">*</span>
-                      </label>
-                      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Employment Type">
-                        {EMPLOYMENT_TYPE_OPTIONS.map((empType) => {
-                          const active = form.employmentType === empType;
-                          return (
-                            <button
-                              key={empType}
-                              type="button"
-                              role="radio"
-                              aria-checked={active}
-                              onClick={() => setForm((p) => ({ ...p, employmentType: empType }))}
-                              className={`rounded-full border px-3 py-1 text-xs font-semibold transition ${
-                                active
-                                  ? 'border-[#327864] bg-[#327864] text-white shadow-xs'
-                                  : 'border-gray-300 bg-white text-[#4C4256] hover:border-[#327864]'
-                              }`}
-                            >
-                              {empType}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 border-t border-gray-200/70 pt-2.5 md:grid-cols-[auto_minmax(0,1fr)] md:items-end">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-[auto_minmax(0,1fr)] md:items-end">
                       <div>
                         <label className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#4C4256]">
                           <Video className="h-3.5 w-3.5 text-[#536E83]" />
@@ -1013,7 +890,7 @@ export default function HrNewHireWizard({
                           type="text"
                           value={form.transitionNotes}
                           onChange={(e) => setForm((p) => ({ ...p, transitionNotes: e.target.value }))}
-                          placeholder="e.g. Intern transitioning to FT position — will attend virtual HR orientation"
+                          placeholder="e.g. Will attend virtual HR orientation at 9:00 AM"
                           className="w-full rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs text-[#1f1b24] focus:border-[#327864] focus:outline-none focus:ring-2 focus:ring-[#327864]/20"
                         />
                       </div>
@@ -2066,10 +1943,6 @@ export default function HrNewHireWizard({
 
               {/* Key Intake Metadata */}
               <dl className="divide-y divide-gray-100 px-4 py-2 text-xs">
-                <div className="flex items-start justify-between gap-2 py-2">
-                  <dt className="text-gray-500">Employment</dt>
-                  <dd className="text-right font-semibold text-[#4C4256]">{form.employmentType}</dd>
-                </div>
                 <div className="flex items-start justify-between gap-2 py-2">
                   <dt className="text-gray-500">HR Orientation</dt>
                   <dd className="text-right">

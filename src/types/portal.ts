@@ -20,7 +20,7 @@ export const KEITH_PALETTE = {
 export type PortalRole = 'HR' | 'IT';
 
 export type HrTabId = 'hr-new-hire' | 'hr-history' | 'profile-change' | 'temp-leave' | 'offboard';
-export type ItTabId = 'it-queue' | 'no-mfa' | 'drive-access' | 'it-history' | 'hr-form';
+export type ItTabId = 'it-queue' | 'no-mfa' | 'drive-access' | 'lifecycle-db' | 'it-history' | 'hr-form';
 export type PortalTabId = HrTabId | ItTabId;
 
 export interface PortalUser {
@@ -217,16 +217,6 @@ export const KEITH_OFFBOARD_DQ_CC: readonly string[] = [
   'jwerthaiser@keithteam.com',
 ];
 
-export const EMPLOYMENT_TYPE_OPTIONS = [
-  'Full-Time',
-  'Part-Time',
-  'Intern',
-  'Intern Transitioning to Full-Time',
-  'Contractor',
-] as const;
-
-export type EmploymentType = (typeof EMPLOYMENT_TYPE_OPTIONS)[number];
-
 export const ORIENTATION_MODE_OPTIONS = ['In-Person', 'Virtual'] as const;
 export type OrientationMode = (typeof ORIENTATION_MODE_OPTIONS)[number];
 
@@ -239,7 +229,6 @@ export interface HrNewHireInput {
   middleName: string;
   lastName: string;
   professionalTitle: string;
-  employmentType: EmploymentType;
   orientationMode: OrientationMode;
   transitionNotes: string;
   proposedEmail?: string;
@@ -430,7 +419,6 @@ export interface PortalSubmissionRecord {
   assignedEmail: string;
   emailCollisionNote?: string;
   isPrimaryEmailAvailable?: boolean;
-  employmentType?: EmploymentType;
   orientationMode?: OrientationMode;
   transitionNotes?: string;
   installMobileApps?: YesNoChoice;

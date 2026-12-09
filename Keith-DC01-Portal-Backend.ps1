@@ -2459,11 +2459,10 @@ function New-KeithFirstDayCalendarEvent {
         }
     }
 
-    $empTag = Get-KeithEmploymentCalendarTag -EmploymentType $EmploymentType
     $defaultSubject = if (-not [string]::IsNullOrWhiteSpace($Title)) {
-        "$EmployeeName 1st day ($empTag) - $Title"
+        "$EmployeeName 1st day - $Title"
     } else {
-        "$EmployeeName 1st day ($empTag)"
+        "$EmployeeName 1st day"
     }
     $subject = Get-KeithFirstString @($CalendarInvite.subject, $defaultSubject)
 
@@ -2548,7 +2547,7 @@ function New-KeithFirstDayCalendarEvent {
       </tr>
       <tr>
         <td style="padding:8px 10px;border:1px solid #e5e7eb;background-color:#F8FAFC;font-weight:700;color:#4C4256;">Role &amp; Type</td>
-        <td style="padding:8px 10px;border:1px solid #e5e7eb;color:#1f1b24;">$(ConvertTo-KeithHtmlEncoded $Title) ($(ConvertTo-KeithHtmlEncoded $EmploymentType))</td>
+        <td style="padding:8px 10px;border:1px solid #e5e7eb;color:#1f1b24;">$(ConvertTo-KeithHtmlEncoded $Title)</td>
       </tr>
       <tr>
         <td style="padding:8px 10px;border:1px solid #e5e7eb;background-color:#F8FAFC;font-weight:700;color:#4C4256;">Location</td>
@@ -2870,7 +2869,6 @@ function Send-KeithTeamsWebhook {
                        $(if ($hasMobileAlert) { "<p><strong>$(ConvertTo-KeithHtmlEncoded $mobileAlertBanner)</strong></p>" } else { '' }) +
                        "<p><strong>Reserved Email:</strong> $resEmailEsc<br/>" +
                        "<strong>Title:</strong> $titleEsc<br/>" +
-                       "<strong>Employment Type:</strong> $empTypeEsc<br/>" +
                        "<strong>Orientation:</strong> $orientEsc<br/>" +
                        $mobileHtmlLines +
                        "<strong>Department:</strong> $deptEsc ($locEsc)<br/>" +
@@ -3123,7 +3121,6 @@ function Start-KeithAsyncHrSubmitNotifications {
                    $(if ($hasMobileAlert) { "<p><strong>$(ConvertTo-KeithHtmlEncoded $mobileAlertBanner)</strong></p>" } else { '' }) +
                    "<p><strong>Reserved Email:</strong> $(ConvertTo-KeithHtmlEncoded $reservedEm)<br/>" +
                    "<strong>Title:</strong> $(ConvertTo-KeithHtmlEncoded ([string]$Record.title))<br/>" +
-                   "<strong>Employment Type:</strong> $(ConvertTo-KeithHtmlEncoded $empTypeText)<br/>" +
                    "<strong>Orientation:</strong> $(ConvertTo-KeithHtmlEncoded $orientFull)<br/>" +
                    $mobileHtmlLines +
                    "<strong>Department:</strong> $(ConvertTo-KeithHtmlEncoded ([string]$Record.department)) ($(ConvertTo-KeithHtmlEncoded ([string]$Record.location)))<br/>" +
@@ -5426,7 +5423,7 @@ function Invoke-KeithPortalApiRoute {
 
             $simLog = @(
                 "[Dry-Run] Validated alias collision engine for '$assignedMail' (zero live changes performed)."
-                "[Dry-Run] Employment Type: $empType | Orientation: $orientMode."
+                "[Dry-Run] HR Orientation: $orientMode."
                 "[Dry-Run] Network Drive Access: $(if ($noAddDrives) { 'No additional drives needed (skipped)' } elseif ($driveGroupsFinal.Count -gt 0) { $driveGroupsFinal -join ', ' } else { 'None selected (skipped)' })."
                 "[Dry-Run] Personal Phone Apps: $installApps | Mobile Assets Logged: $($sanitizedMobileDevs.Count)."
                 "[Dry-Run] Planned OU: $(if ([bool]$body.hrData.excludeFromKnowBe4) { $script:KeithConfig.Kb4ExclusionUsersOu } else { $script:KeithConfig.StandardUsersOu })."
@@ -6498,6 +6495,319 @@ function Invoke-KeithPortalApiRoute {
             Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList $psArgs
 
             Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $true; dispatched = $true; jobId = $jobId; isDryRun = $isDryRun } -StatusCode 200
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    
+    # ==========================================================================
+    #  IT-Only Azure SQL Lifecycle Database Explorer (/api/lifecycle-db/*)
+    # ==========================================================================
+    if ($method -eq 'GET' -and $path -eq '/api/lifecycle-db/overview') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may view the Lifecycle Database.' } -StatusCode 403
+            return $true
+        }
+        try {
+            . 'C:\PS\Keith-LifecycleAzureSql.ps1'
+            $vaultCfg = (Get-Content -LiteralPath 'C:\PS\Vault\keith-azuresql.json' -Raw -Encoding UTF8) | ConvertFrom-Json
+            $conn = Open-KeithAzureSqlConnection
+            try {
+                $cntCmd = $conn.CreateCommand()
+                $cntCmd.CommandText = @"
+SELECT
+    (SELECT COUNT(*) FROM [m365].[EmployeeState] WHERE [LifecycleStatus] <> 'Terminated') AS ActiveEmployees,
+    (SELECT COUNT(*) FROM [m365].[EmployeeState] WHERE [LifecycleStatus] = 'Terminated')  AS TerminatedEmployees,
+    (SELECT COUNT(*) FROM [m365].[EmployeeState])                                         AS TotalEmployees,
+    (SELECT COUNT(*) FROM [core].[LifecycleEvents])                                       AS LifecycleEvents,
+    (SELECT COUNT(*) FROM [m365].[EventQuestions])                                        AS M365Questions,
+    (SELECT COUNT(*) FROM [non_m365].[EventQuestions])                                    AS NonM365Questions,
+    (SELECT COUNT(*) FROM [m365].[AttributeAudit])                                        AS AttributeAudit,
+    (SELECT COUNT(*) FROM [non_m365].[DrivePermissions])                                  AS DrivePermissions,
+    (SELECT COUNT(*) FROM [non_m365].[MobileAssets])                                      AS MobileAssets,
+    (SELECT COUNT(*) FROM [sync].[ReconciliationLog])                                     AS ReconciliationLogs,
+    (SELECT ISNULL(SUM(CASE WHEN [AllCollectionsVerified]=1 THEN 1 ELSE 0 END),0) FROM [sync].[EmployeeSyncStatus]) AS SyncVerified,
+    (SELECT ISNULL(SUM(CASE WHEN [AllCollectionsVerified]=0 THEN 1 ELSE 0 END),0) FROM [sync].[EmployeeSyncStatus]) AS SyncUnverified,
+    (SELECT ISNULL(SUM(CASE WHEN [NeedsImmediateSync]=1 THEN 1 ELSE 0 END),0)     FROM [sync].[EmployeeSyncStatus]) AS SyncPending,
+    (SELECT ISNULL(SUM(CASE WHEN [LastError] IS NOT NULL THEN 1 ELSE 0 END),0)    FROM [sync].[EmployeeSyncStatus]) AS SyncErrors;
+"@
+                $cr = $cntCmd.ExecuteReader()
+                $countsObj = [ordered]@{}
+                $healthObj = [ordered]@{}
+                if ($cr.Read()) {
+                    $countsObj = [ordered]@{
+                        activeEmployees     = [int]$cr['ActiveEmployees']
+                        terminatedEmployees = [int]$cr['TerminatedEmployees']
+                        totalEmployees      = [int]$cr['TotalEmployees']
+                        lifecycleEvents     = [int]$cr['LifecycleEvents']
+                        m365Questions       = [int]$cr['M365Questions']
+                        nonM365Questions    = [int]$cr['NonM365Questions']
+                        attributeAudit      = [int]$cr['AttributeAudit']
+                        drivePermissions    = [int]$cr['DrivePermissions']
+                        mobileAssets        = [int]$cr['MobileAssets']
+                        reconciliationLogs  = [int]$cr['ReconciliationLogs']
+                    }
+                    $healthObj = [ordered]@{
+                        verified   = [int]$cr['SyncVerified']
+                        unverified = [int]$cr['SyncUnverified']
+                        pending    = [int]$cr['SyncPending']
+                        errors     = [int]$cr['SyncErrors']
+                    }
+                }
+                $cr.Close()
+
+                $wmCmd = $conn.CreateCommand()
+                $wmCmd.CommandText = "SELECT TOP 1 [LastSyncVersion],[LastFullAuditUtc],[LastRunUtc],[LastStatus] FROM [sync].[Watermark] WHERE [TargetSystem]='Firebase_ITDataHub';"
+                $wr = $wmCmd.ExecuteReader()
+                $wmObj = [ordered]@{ lastSyncVersion = 0; lastFullAuditUtc = ''; lastRunUtc = ''; lastStatus = '' }
+                if ($wr.Read()) {
+                    $wmObj = [ordered]@{
+                        lastSyncVersion  = [long]$wr['LastSyncVersion']
+                        lastFullAuditUtc = if ($wr['LastFullAuditUtc'] -ne [DBNull]::Value) { ([datetime]$wr['LastFullAuditUtc']).ToString('o') } else { '' }
+                        lastRunUtc       = if ($wr['LastRunUtc']       -ne [DBNull]::Value) { ([datetime]$wr['LastRunUtc']).ToString('o') }       else { '' }
+                        lastStatus       = if ($wr['LastStatus']       -ne [DBNull]::Value) { [string]$wr['LastStatus'] } else { '' }
+                    }
+                }
+                $wr.Close()
+
+                $empCmd = $conn.CreateCommand()
+                $empCmd.CommandText = @"
+SELECT
+    m.[EmployeeEmail], m.[PreviousEmail], m.[Alias], m.[AccountMode], m.[LifecycleStatus],
+    m.[DisplayName], m.[Title], m.[LicensesCerts], m.[Department],
+    COALESCE(NULLIF(m.[OfficeLocation],''), n.[OfficeLocation], '') AS OfficeLocation,
+    m.[ManagerName], m.[ManagerEmail], m.[LicenseTierFormatted], m.[LicenseAssignedDate],
+    m.[MfaEnabled], m.[InNoMfaStagingGroup], m.[TeamsPhoneNumber], m.[PhoneSystems],
+    m.[AudioConferencing], m.[M365GroupsJson], m.[OffboardMailboxAction], m.[OffboardForwardTo],
+    n.[StartDate], n.[PcAssigned], n.[OfficeFob], n.[OfficeKeysJson], n.[OfficeKeysOtherText],
+    n.[ProvideComputer], n.[ProvideRemoteWorkstation], n.[RemoteWorkLocation], n.[ShippingAddress],
+    n.[OtherEquipmentDetails], n.[OtherEquipmentJson], n.[IsFieldCrew], n.[PersonalEmail],
+    n.[InstallMobileApps], n.[OrientationMode], n.[ApprovedDriveGroupsJson],
+    n.[OffboardBackupAction], n.[HrNotes], m.[LastHandoffId], m.[UpdatedAtUtc],
+    ISNULL(s.[AllCollectionsVerified], 0) AS SyncVerified,
+    ISNULL(s.[NeedsImmediateSync], 0)     AS NeedsImmediateSync,
+    s.[CollectionsSummary], s.[LastVerifiedUtc], s.[LastError]
+FROM [m365].[EmployeeState] m
+LEFT JOIN [non_m365].[EmployeeState] n ON n.[EmployeeEmail] = m.[EmployeeEmail]
+LEFT JOIN [sync].[EmployeeSyncStatus] s ON s.[EmployeeEmail] = m.[EmployeeEmail]
+ORDER BY CASE WHEN m.[LifecycleStatus] = 'Terminated' THEN 1 ELSE 0 END, m.[DisplayName], m.[EmployeeEmail];
+"@
+                $er = $empCmd.ExecuteReader()
+                $empList = New-Object 'System.Collections.Generic.List[object]'
+                while ($er.Read()) {
+                    $keysText = ''
+                    if ($er['OfficeKeysJson'] -ne [DBNull]::Value -and [string]$er['OfficeKeysJson']) {
+                        $rawK = ([string]$er['OfficeKeysJson']).Trim()
+                        if ($rawK.StartsWith('[')) {
+                            try { $keysText = (@($rawK | ConvertFrom-Json) -join ', ') } catch { $keysText = $rawK }
+                        } else { $keysText = $rawK }
+                    }
+                    if ($er['OfficeKeysOtherText'] -ne [DBNull]::Value -and [string]$er['OfficeKeysOtherText']) {
+                        $keysText = if ($keysText) { "$keysText ($($er['OfficeKeysOtherText']))" } else { [string]$er['OfficeKeysOtherText'] }
+                    }
+                    $eqText = if ($er['OtherEquipmentDetails'] -ne [DBNull]::Value -and [string]$er['OtherEquipmentDetails']) { [string]$er['OtherEquipmentDetails'] }
+                              elseif ($er['OtherEquipmentJson'] -ne [DBNull]::Value -and [string]$er['OtherEquipmentJson']) { [string]$er['OtherEquipmentJson'] }
+                              else { '' }
+
+                    $empList.Add([ordered]@{
+                        email                    = [string]$er['EmployeeEmail']
+                        previousEmail            = if ($er['PreviousEmail'] -ne [DBNull]::Value) { [string]$er['PreviousEmail'] } else { '' }
+                        alias                    = if ($er['Alias'] -ne [DBNull]::Value) { [string]$er['Alias'] } else { '' }
+                        accountMode              = if ($er['AccountMode'] -ne [DBNull]::Value) { [string]$er['AccountMode'] } else { '' }
+                        lifecycleStatus          = [string]$er['LifecycleStatus']
+                        displayName              = if ($er['DisplayName'] -ne [DBNull]::Value) { [string]$er['DisplayName'] } else { '' }
+                        title                    = if ($er['Title'] -ne [DBNull]::Value) { [string]$er['Title'] } else { '' }
+                        licensesCerts            = if ($er['LicensesCerts'] -ne [DBNull]::Value) { [string]$er['LicensesCerts'] } else { '' }
+                        department               = if ($er['Department'] -ne [DBNull]::Value) { [string]$er['Department'] } else { '' }
+                        officeLocation           = [string]$er['OfficeLocation']
+                        managerName              = if ($er['ManagerName'] -ne [DBNull]::Value) { [string]$er['ManagerName'] } else { '' }
+                        managerEmail             = if ($er['ManagerEmail'] -ne [DBNull]::Value) { [string]$er['ManagerEmail'] } else { '' }
+                        licenseTier              = if ($er['LicenseTierFormatted'] -ne [DBNull]::Value) { [string]$er['LicenseTierFormatted'] } else { '' }
+                        licenseAssignedDate      = if ($er['LicenseAssignedDate'] -ne [DBNull]::Value) { [string]$er['LicenseAssignedDate'] } else { '' }
+                        mfaEnabled               = if ($er['MfaEnabled'] -ne [DBNull]::Value) { [string]$er['MfaEnabled'] } else { 'Yes' }
+                        inNoMfaStagingGroup      = if ($er['InNoMfaStagingGroup'] -ne [DBNull]::Value) { [bool]$er['InNoMfaStagingGroup'] } else { $false }
+                        teamsPhoneNumber         = if ($er['TeamsPhoneNumber'] -ne [DBNull]::Value) { [string]$er['TeamsPhoneNumber'] } else { '' }
+                        phoneSystems             = if ($er['PhoneSystems'] -ne [DBNull]::Value) { [string]$er['PhoneSystems'] } else { '' }
+                        audioConferencing        = if ($er['AudioConferencing'] -ne [DBNull]::Value) { [string]$er['AudioConferencing'] } else { '' }
+                        m365GroupsJson           = if ($er['M365GroupsJson'] -ne [DBNull]::Value) { [string]$er['M365GroupsJson'] } else { '[]' }
+                        offboardMailboxAction    = if ($er['OffboardMailboxAction'] -ne [DBNull]::Value) { [string]$er['OffboardMailboxAction'] } else { '' }
+                        offboardForwardTo        = if ($er['OffboardForwardTo'] -ne [DBNull]::Value) { [string]$er['OffboardForwardTo'] } else { '' }
+                        startDate                = if ($er['StartDate'] -ne [DBNull]::Value) { [string]$er['StartDate'] } else { '' }
+                        pcAssigned               = if ($er['PcAssigned'] -ne [DBNull]::Value) { [string]$er['PcAssigned'] } else { '' }
+                        officeFob                = if ($er['OfficeFob'] -ne [DBNull]::Value) { [string]$er['OfficeFob'] } else { '' }
+                        officeKeys               = $keysText
+                        provideComputer          = if ($er['ProvideComputer'] -ne [DBNull]::Value) { [string]$er['ProvideComputer'] } else { '' }
+                        provideRemoteWorkstation = if ($er['ProvideRemoteWorkstation'] -ne [DBNull]::Value) { [string]$er['ProvideRemoteWorkstation'] } else { '' }
+                        remoteLocation           = if ($er['RemoteWorkLocation'] -ne [DBNull]::Value) { [string]$er['RemoteWorkLocation'] } else { '' }
+                        shippingAddress          = if ($er['ShippingAddress'] -ne [DBNull]::Value) { [string]$er['ShippingAddress'] } else { '' }
+                        otherEquipment           = $eqText
+                        fieldCrew                = if ($er['IsFieldCrew'] -ne [DBNull]::Value) { [string]$er['IsFieldCrew'] } else { '' }
+                        personalEmail            = if ($er['PersonalEmail'] -ne [DBNull]::Value) { [string]$er['PersonalEmail'] } else { '' }
+                        installMobileApps        = if ($er['InstallMobileApps'] -ne [DBNull]::Value) { [string]$er['InstallMobileApps'] } else { '' }
+                        orientationMode          = if ($er['OrientationMode'] -ne [DBNull]::Value) { [string]$er['OrientationMode'] } else { '' }
+                        networkDrivesJson        = if ($er['ApprovedDriveGroupsJson'] -ne [DBNull]::Value -and [string]$er['ApprovedDriveGroupsJson']) { [string]$er['ApprovedDriveGroupsJson'] } else { '[]' }
+                        offboardBackupAction     = if ($er['OffboardBackupAction'] -ne [DBNull]::Value) { [string]$er['OffboardBackupAction'] } else { '' }
+                        hrNotes                  = if ($er['HrNotes'] -ne [DBNull]::Value) { [string]$er['HrNotes'] } else { '' }
+                        lastHandoffId            = if ($er['LastHandoffId'] -ne [DBNull]::Value) { [string]$er['LastHandoffId'] } else { '' }
+                        updatedAtUtc             = if ($er['UpdatedAtUtc'] -ne [DBNull]::Value) { ([datetime]$er['UpdatedAtUtc']).ToString('o') } else { '' }
+                        syncVerified             = [bool]$er['SyncVerified']
+                        needsImmediateSync       = [bool]$er['NeedsImmediateSync']
+                        syncSummary              = if ($er['CollectionsSummary'] -ne [DBNull]::Value) { [string]$er['CollectionsSummary'] } else { '' }
+                        lastVerifiedUtc          = if ($er['LastVerifiedUtc'] -ne [DBNull]::Value) { ([datetime]$er['LastVerifiedUtc']).ToString('o') } else { '' }
+                        lastSyncError            = if ($er['LastError'] -ne [DBNull]::Value) { [string]$er['LastError'] } else { '' }
+                    })
+                }
+                $er.Close()
+
+                $rcCmd = $conn.CreateCommand()
+                $rcCmd.CommandText = "SELECT TOP 150 [LogId],[RunId],[TriggerSource],[EmployeeEmail],[FirestoreCollection],[FirestoreDocId],[Operation],[DriftBeforeJson],[PatchedAfterJson],[VerifiedReadBack],[CreatedAtUtc] FROM [sync].[ReconciliationLog] ORDER BY [LogId] DESC;"
+                $rr = $rcCmd.ExecuteReader()
+                $reconList = New-Object 'System.Collections.Generic.List[object]'
+                while ($rr.Read()) {
+                    $reconList.Add([ordered]@{
+                        logId            = [long]$rr['LogId']
+                        runId            = [string]$rr['RunId']
+                        triggerSource    = [string]$rr['TriggerSource']
+                        employeeEmail    = [string]$rr['EmployeeEmail']
+                        collection       = [string]$rr['FirestoreCollection']
+                        docId            = if ($rr['FirestoreDocId'] -ne [DBNull]::Value) { [string]$rr['FirestoreDocId'] } else { '' }
+                        operation        = [string]$rr['Operation']
+                        driftBeforeJson  = if ($rr['DriftBeforeJson'] -ne [DBNull]::Value) { [string]$rr['DriftBeforeJson'] } else { '' }
+                        patchedAfterJson = if ($rr['PatchedAfterJson'] -ne [DBNull]::Value) { [string]$rr['PatchedAfterJson'] } else { '' }
+                        verifiedReadBack = [bool]$rr['VerifiedReadBack']
+                        createdAtUtc     = ([datetime]$rr['CreatedAtUtc']).ToString('o')
+                    })
+                }
+                $rr.Close()
+
+                $auCmd = $conn.CreateCommand()
+                $auCmd.CommandText = "SELECT TOP 150 [AuditId],[HandoffId],[WorkflowType],[EmployeeEmail],[AttributeName],[BeforeValue],[AfterValue],[VerificationSummary],[RecordedAtUtc] FROM [m365].[AttributeAudit] ORDER BY [AuditId] DESC;"
+                $ar = $auCmd.ExecuteReader()
+                $auditList = New-Object 'System.Collections.Generic.List[object]'
+                while ($ar.Read()) {
+                    $auditList.Add([ordered]@{
+                        auditId             = [long]$ar['AuditId']
+                        handoffId           = [string]$ar['HandoffId']
+                        workflowType        = [string]$ar['WorkflowType']
+                        employeeEmail       = [string]$ar['EmployeeEmail']
+                        attributeName       = [string]$ar['AttributeName']
+                        beforeValue         = if ($ar['BeforeValue'] -ne [DBNull]::Value) { [string]$ar['BeforeValue'] } else { '' }
+                        afterValue          = if ($ar['AfterValue'] -ne [DBNull]::Value) { [string]$ar['AfterValue'] } else { '' }
+                        verificationSummary = if ($ar['VerificationSummary'] -ne [DBNull]::Value) { [string]$ar['VerificationSummary'] } else { '' }
+                        recordedAtUtc       = ([datetime]$ar['RecordedAtUtc']).ToString('o')
+                    })
+                }
+                $ar.Close()
+
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject ([ordered]@{
+                    ok                    = $true
+                    serverFqdn            = [string]$vaultCfg.serverFqdn
+                    databaseName          = [string]$vaultCfg.databaseName
+                    counts                = $countsObj
+                    watermark             = $wmObj
+                    syncHealth            = $healthObj
+                    employees             = @($empList.ToArray())
+                    recentReconciliations = @($reconList.ToArray())
+                    recentAudit           = @($auditList.ToArray())
+                }) -StatusCode 200
+            } finally {
+                $conn.Close()
+            }
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    if ($method -eq 'GET' -and $path -eq '/api/lifecycle-db/employee') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may inspect employee SQL records.' } -StatusCode 403
+            return $true
+        }
+        $targetEm = ([string]$Request.QueryString['email']).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($targetEm)) {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Missing email query parameter.' } -StatusCode 400
+            return $true
+        }
+        try {
+            . 'C:\PS\Keith-LifecycleAzureSql.ps1'
+            $conn = Open-KeithAzureSqlConnection
+            try {
+                function Read-SqlRows([string]$SqlText) {
+                    $c = $conn.CreateCommand()
+                    $c.CommandText = $SqlText
+                    Set-KeithSqlParam $c '@E' $targetEm 256
+                    $r = $c.ExecuteReader()
+                    $out = New-Object 'System.Collections.Generic.List[object]'
+                    while ($r.Read()) {
+                        $row = [ordered]@{}
+                        for ($i = 0; $i -lt $r.FieldCount; $i++) {
+                            $fn = $r.GetName($i)
+                            $camel = $fn.Substring(0,1).ToLowerInvariant() + $fn.Substring(1)
+                            $v = $r.GetValue($i)
+                            if ($v -eq [DBNull]::Value) { $row[$camel] = '' }
+                            elseif ($v -is [datetime])  { $row[$camel] = $v.ToString('o') }
+                            else                        { $row[$camel] = $v }
+                        }
+                        $out.Add($row)
+                    }
+                    $r.Close()
+                    return @($out.ToArray())
+                }
+
+                $m365Q  = Read-SqlRows "SELECT [HandoffId],[WorkflowType],[Category],[QuestionLabel],[AnswerText],[CapturedAtUtc] FROM [m365].[EventQuestions] WHERE [EmployeeEmail]=@E ORDER BY [QuestionRowId] DESC;"
+                $nonQ   = Read-SqlRows "SELECT [HandoffId],[WorkflowType],[Category],[QuestionLabel],[AnswerText],[CapturedAtUtc] FROM [non_m365].[EventQuestions] WHERE [EmployeeEmail]=@E ORDER BY [QuestionRowId] DESC;"
+                $audQ   = Read-SqlRows "SELECT [AuditId],[HandoffId],[WorkflowType],[EmployeeEmail],[AttributeName],[BeforeValue],[AfterValue],[VerificationSummary],[RecordedAtUtc] FROM [m365].[AttributeAudit] WHERE [EmployeeEmail]=@E ORDER BY [AuditId] DESC;"
+                $drvQ   = Read-SqlRows "SELECT [HandoffId],[DriveLetter],[DriveLabel],[AdGroupName],[Sensitivity],[ActionTaken],[UpdatedAtUtc] FROM [non_m365].[DrivePermissions] WHERE [EmployeeEmail]=@E ORDER BY [DriveLetter], [AdGroupName];"
+                $mobQ   = Read-SqlRows "SELECT [HandoffId],[DeviceType],[PhoneNumber],[SimNumber],[Imei],[Manufacturer],[Model],[AssetStatus] FROM [non_m365].[MobileAssets] WHERE [EmployeeEmail]=@E ORDER BY [AssetRowId] DESC;"
+                $recQ   = Read-SqlRows "SELECT TOP 50 [LogId],[RunId],[TriggerSource],[EmployeeEmail],[FirestoreCollection],[FirestoreDocId],[Operation],[DriftBeforeJson],[PatchedAfterJson],[VerifiedReadBack],[CreatedAtUtc] FROM [sync].[ReconciliationLog] WHERE [EmployeeEmail]=@E ORDER BY [LogId] DESC;"
+
+                Write-KeithHttpJsonResponse -Response $Response -BodyObject ([ordered]@{
+                    ok                = $true
+                    m365Questions     = $m365Q
+                    nonM365Questions  = $nonQ
+                    attributeAudit    = $audQ
+                    drivePermissions  = $drvQ
+                    mobileAssets      = $mobQ
+                    reconciliationLog = $recQ
+                }) -StatusCode 200
+            } finally {
+                $conn.Close()
+            }
+        } catch {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
+        }
+        return $true
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/api/lifecycle-db/reconcile') {
+        $callerEmail = $Request.Headers['x-keith-user-email']
+        $role        = Get-KeithPortalRole -CallerEmail $callerEmail -RequestedRole $Request.Headers['x-keith-user-role']
+        if ($role -ne 'IT') {
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = 'Only IT Administrators may trigger Azure SQL -> Firebase reconciliation.' } -StatusCode 403
+            return $true
+        }
+        try {
+            $body = Read-KeithRequestJsonBody -Request $Request
+            $doFull = if ($body -and $null -ne $body.fullAudit) { [bool]$body.fullAudit } else { $false }
+            $res = if ($doFull) {
+                @(& 'C:\PS\Invoke-KeithAzureFirebaseReconciler.ps1' -TriggerSource "PortalUI:$callerEmail" -FullAudit) | Select-Object -Last 1
+            } else {
+                @(& 'C:\PS\Invoke-KeithAzureFirebaseReconciler.ps1' -TriggerSource "PortalUI:$callerEmail") | Select-Object -Last 1
+            }
+            Write-KeithHttpJsonResponse -Response $Response -BodyObject ([ordered]@{
+                ok        = $true
+                runId     = [string]$res.runId
+                checked   = [int]$res.checked
+                repaired  = [int]$res.repaired
+                watermark = [long]$res.watermark
+            }) -StatusCode 200
         } catch {
             Write-KeithHttpJsonResponse -Response $Response -BodyObject @{ ok = $false; error = $_.Exception.Message } -StatusCode 500
         }

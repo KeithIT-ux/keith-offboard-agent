@@ -78,24 +78,13 @@ export const DEFAULT_CALENDAR_OPTIONAL_LEADERS: CalendarAttendeeEntry[] = [
   { email: 'vherrera@keithteam.com', name: 'Victor H. Herrera', title: 'Leadership', source: 'Baseline' },
 ];
 
-export function formatEmploymentTypeCalendarTag(employmentType?: string): string {
-  const val = (employmentType ?? '').trim();
-  if (/intern.*full/i.test(val) || /^full[- ]?time$/i.test(val)) return 'FULL TIME';
-  if (/^part[- ]?time$/i.test(val)) return 'PART TIME';
-  if (/^intern$/i.test(val)) return 'INTERN';
-  if (/^contractor$/i.test(val)) return 'CONTRACTOR';
-  return (val || 'FULL TIME').replace(/-/g, ' ').toUpperCase();
-}
-
 export function buildDefaultFirstDaySubject(
   fullName: string,
-  employmentType?: string,
   jobTitle?: string,
 ): string {
   const name = fullName.trim() || 'New Hire';
-  const tag = formatEmploymentTypeCalendarTag(employmentType);
   const title = (jobTitle ?? '').trim();
-  return title ? `${name} 1st day (${tag}) - ${title}` : `${name} 1st day (${tag})`;
+  return title ? `${name} 1st day - ${title}` : `${name} 1st day`;
 }
 
 export function buildDefaultFirstDayNotes(
@@ -990,7 +979,7 @@ export function buildDqOnboardingEmailHtml(
           </tr>
           <tr>
             <td style="padding:7px 12px;border:1px solid #e5e7eb;background-color:#f8fafc;color:${KEITH_PALETTE.primaryGrey};font-weight:700;">Title, Certs &amp; Dept</td>
-            <td style="padding:7px 12px;border:1px solid #e5e7eb;background-color:#ffffff;color:#1f1b24;">${escapeHtml(hr.professionalTitle || '—')}${certs ? ` (<code>${escapeHtml(certs)}</code>)` : ''} · ${escapeHtml(hr.department)} · <strong>${escapeHtml(hr.employmentType || 'Full-Time')}</strong></td>
+            <td style="padding:7px 12px;border:1px solid #e5e7eb;background-color:#ffffff;color:#1f1b24;">${escapeHtml(hr.professionalTitle || '—')}${certs ? ` (<code>${escapeHtml(certs)}</code>)` : ''} · ${escapeHtml(hr.department)}</td>
           </tr>
           <tr>
             <td style="padding:7px 12px;border:1px solid #e5e7eb;background-color:#f8fafc;color:${KEITH_PALETTE.primaryGrey};font-weight:700;">Orientation &amp; Start</td>

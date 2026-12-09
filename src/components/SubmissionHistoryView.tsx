@@ -168,7 +168,7 @@ export default function SubmissionHistoryView({
           if (workflowFilter !== 'ALL' && row.workflowType !== workflowFilter) return false;
         }
         if (!q) return true;
-        const hay = `${row.employeeName} ${row.title} ${row.assignedEmail} ${row.proposedEmail ?? ''} ${row.employmentType ?? ''} ${row.orientationMode ?? ''} ${row.department} ${row.location} ${row.submittedByName} ${row.submittedByEmail} ${row.executedByName ?? ''}`.toLowerCase();
+        const hay = `${row.employeeName} ${row.title} ${row.assignedEmail} ${row.proposedEmail ?? ''} ${row.orientationMode ?? ''} ${row.department} ${row.location} ${row.submittedByName} ${row.submittedByEmail} ${row.executedByName ?? ''}`.toLowerCase();
         return hay.includes(q);
       })
       .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
@@ -293,7 +293,6 @@ export default function SubmissionHistoryView({
                     {visibleRows.map((row) => {
                       const isDone = row.status === 'Completed';
                       const resolvedEmail = (row.assignedEmail || row.proposedEmail || '').trim();
-                      const empType = row.employmentType || row.hrData?.employmentType || 'Full-Time';
                       const orientMode = row.orientationMode || row.hrData?.orientationMode || 'In-Person';
                       const transNote = row.transitionNotes || row.hrData?.transitionNotes || '';
                       const urgent = !isDone && isStartingWithin48Hours(row.startDate || '');
@@ -322,9 +321,6 @@ export default function SubmissionHistoryView({
                           </td>
                           <td className="px-5 py-3.5">
                             <div className="flex flex-wrap items-center gap-1">
-                              <span className="rounded-md bg-[#4C4256]/10 px-2 py-0.5 text-[10.5px] font-semibold text-[#4C4256]">
-                                {empType}
-                              </span>
                               <span
                                 className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold ${
                                   orientMode === 'Virtual'

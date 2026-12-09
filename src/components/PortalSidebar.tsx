@@ -11,6 +11,7 @@
 import {
   CalendarCheck2,
   ClipboardList,
+  Database,
   HardDrive,
   Lock,
   LogOut,
@@ -112,6 +113,11 @@ export default function PortalSidebar({
       id: 'drive-access',
       label: 'Network Drive Access',
       icon: HardDrive,
+    },
+    {
+      id: 'lifecycle-db',
+      label: 'Lifecycle Database',
+      icon: Database,
     },
   ];
 

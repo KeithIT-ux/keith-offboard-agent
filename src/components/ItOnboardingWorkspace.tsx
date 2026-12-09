@@ -66,7 +66,6 @@ import {
 import { createDefaultHrInput } from './HrNewHireWizard';
 import {
   CERTIFICATION_ACRONYMS,
-  EMPLOYMENT_TYPE_OPTIONS,
   MOBILE_DEVICE_TYPES,
   ONBOARD_DISTRIBUTION_LISTS,
   ONBOARD_M365_GROUPS,
@@ -78,7 +77,6 @@ import {
   type CalendarAttendeeEntry,
   type CalendarAttendeesResponse,
   type CalendarInviteInput,
-  type EmploymentType,
   type HrNewHireInput,
   type ItPart2Input,
   type MobileDeviceAsset,
@@ -489,8 +487,6 @@ export default function ItOnboardingWorkspace({
       ? {
           ...createDefaultHrInput(),
           ...selectedHandoff.hrData,
-          employmentType:
-            selectedHandoff.employmentType || selectedHandoff.hrData.employmentType || 'Full-Time',
           orientationMode:
             selectedHandoff.orientationMode || selectedHandoff.hrData.orientationMode || 'In-Person',
           transitionNotes:
@@ -690,8 +686,6 @@ export default function ItOnboardingWorkspace({
       setHr({
         ...createDefaultHrInput(),
         ...selectedHandoff.hrData,
-        employmentType:
-          selectedHandoff.employmentType || selectedHandoff.hrData.employmentType || 'Full-Time',
         orientationMode:
           selectedHandoff.orientationMode || selectedHandoff.hrData.orientationMode || 'In-Person',
         transitionNotes:
@@ -861,7 +855,6 @@ export default function ItOnboardingWorkspace({
     () =>
       buildDefaultFirstDaySubject(
         buildDisplayNameFromHr(hr) || selectedHandoff?.employeeName || 'New Hire',
-        hr.employmentType || selectedHandoff?.employmentType || 'Full-Time',
         hr.professionalTitle || selectedHandoff?.title || '',
       ),
     [hr, selectedHandoff],
@@ -1203,7 +1196,6 @@ export default function ItOnboardingWorkspace({
           assignedEmail: effectiveEmail,
           emailCollisionNote: aliasResult?.explanation || selectedHandoff.emailCollisionNote || '',
           isPrimaryEmailAvailable: aliasResult ? aliasResult.isPrimaryAvailable !== false && !aliasResult.collisionDetected : true,
-          employmentType: hr.employmentType || selectedHandoff.employmentType || 'Full-Time',
           orientationMode: hr.orientationMode || selectedHandoff.orientationMode || 'In-Person',
           transitionNotes: hr.transitionNotes ?? selectedHandoff.transitionNotes ?? '',
           installMobileApps: hr.installMobileApps,
@@ -1960,22 +1952,6 @@ export default function ItOnboardingWorkspace({
                             className="w-24 rounded border border-gray-300 px-2 py-0.5 text-[11px]"
                           />
                         </div>
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold uppercase text-gray-500">
-                          Employment Type
-                        </label>
-                        <select
-                          value={hr.employmentType}
-                          onChange={(e) => setHr((p) => ({ ...p, employmentType: e.target.value as EmploymentType }))}
-                          className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs"
-                        >
-                          {EMPLOYMENT_TYPE_OPTIONS.map((t) => (
-                            <option key={t} value={t}>
-                              {t}
-                            </option>
-                          ))}
-                        </select>
                       </div>
                       <div>
                         <label className="mb-1 block text-[11px] font-semibold uppercase text-gray-500">
@@ -3247,7 +3223,6 @@ export default function ItOnboardingWorkspace({
                   {pendingHandoffs.map((item) => {
                     const urgent = isStartingWithin48Hours(item.startDate || '');
                     const reservedEmail = item.assignedEmail || item.proposedEmail || '';
-                    const empType = item.employmentType || item.hrData?.employmentType || 'Full-Time';
                     const orientMode = item.orientationMode || item.hrData?.orientationMode || 'In-Person';
                     const transNote = item.transitionNotes || item.hrData?.transitionNotes || '';
                     const itemMobileGear = getRequestedMobileEquipment(item.hrData);
@@ -3326,9 +3301,6 @@ export default function ItOnboardingWorkspace({
                         </td>
                         <td className="px-5 py-3.5">
                           <div className="flex flex-wrap items-center gap-1">
-                            <span className="rounded-md bg-[#4C4256]/10 px-2 py-0.5 text-[10.5px] font-semibold text-[#4C4256]">
-                              {empType}
-                            </span>
                             <span
                               className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold ${
                                 orientMode === 'Virtual'

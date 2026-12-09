@@ -327,7 +327,7 @@ function Expand-KeithDynamicLeafQuestions {
     $skipNames = @(
         'dqEmailHtml','offboardAutoReplyHtml','autoReplyHtmlPreview','executionLog','logs','log',
         'transcriptTail','stages','steps','hrData','itData','changesApplied','beforeSnapshot',
-        'afterSnapshot','verificationResults','employees','mobileDevices','startDateHistory'
+        'afterSnapshot','verificationResults','employees','mobileDevices','startDateHistory','employmentType'
     )
     $props = @()
     if ($Node -is [System.Collections.IDictionary]) {
@@ -1141,7 +1141,7 @@ VALUES (@H,@E,@Dt,@Ph,@Sim,@Im,@Mf,@Mo);
                     $nonState = @{
                         DisplayName               = $dispName
                         LifecycleStatus           = $lifeStat
-                        EmploymentType            = if (-not $batchMode) { $(if (Get-KeithPropVal $Record 'employmentType') { Get-KeithPropVal $Record 'employmentType' } elseif ($hrData) { Get-KeithPropVal $hrData 'employmentType' } else { $null }) } else { $null }
+                        EmploymentType            = $null
                         OrientationMode           = if (-not $batchMode) { $(if (Get-KeithPropVal $Record 'orientationMode') { Get-KeithPropVal $Record 'orientationMode' } elseif ($hrData) { Get-KeithPropVal $hrData 'orientationMode' } else { $null }) } else { $null }
                         StartDate                 = if (-not $batchMode) { $(if (Get-KeithPropVal $Record 'startDate') { Get-KeithPropVal $Record 'startDate' } elseif ($hrData) { Get-KeithPropVal $hrData 'startDate' } else { $null }) } else { $null }
                         PreviousStartDate         = if (-not $batchMode) { Get-KeithPropVal $Record 'previousStartDate' } else { $null }

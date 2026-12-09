@@ -46,6 +46,7 @@ import {
 } from './components/KeithOnboardPanel';
 import NoMfaStagingView from './components/NoMfaStagingView';
 import DriveAccessView from './components/DriveAccessView';
+import LifecycleDatabaseView from './components/LifecycleDatabaseView';
 import PortalSidebar from './components/PortalSidebar';
 import ProfileChangeWorkspace, { type LifecycleDirectoryUser } from './components/ProfileChangeWorkspace';
 import TempLeaveWorkspace from './components/TempLeaveWorkspace';
@@ -160,6 +161,8 @@ function getViewContextMeta(
       return { section: 'IT OPERATIONS', title: 'No-MFA PC Staging' };
     case 'drive-access':
       return { section: 'IT OPERATIONS', title: 'Network Drive Access' };
+    case 'lifecycle-db':
+      return { section: 'IT OPERATIONS', title: 'Lifecycle Database', subtitle: 'Azure SQL · M365 & Non-M365' };
     case 'it-history':
       return { section: 'GOVERNANCE', title: 'Audit Ledger & History' };
   }
@@ -316,6 +319,7 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
     if (raw === 'offboard') return 'offboard';
     if (raw === 'no-mfa') return 'no-mfa';
     if (raw === 'drive-access') return 'drive-access';
+    if (raw === 'lifecycle-db') return 'lifecycle-db';
     return 'it-queue';
   };
 
@@ -985,6 +989,11 @@ function AuthenticatedPortal({ currentUser }: { currentUser: PortalUser }) {
               runMode={itRunMode}
               onAuditRecorded={() => void refreshSubmissions()}
             />
+          )}
+
+          {/* IT OPERATIONS — Lifecycle Database Viewer (Rendered ONLY when effectiveRole === 'IT') */}
+          {effectiveRole === 'IT' && activeTab === 'lifecycle-db' && (
+            <LifecycleDatabaseView currentUser={currentUser} />
           )}
 
           {/* GOVERNANCE — Audit Ledger & History (Rendered ONLY when effectiveRole === 'IT') */}
