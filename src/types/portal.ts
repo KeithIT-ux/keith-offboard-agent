@@ -20,7 +20,7 @@ export const KEITH_PALETTE = {
 export type PortalRole = 'HR' | 'IT';
 
 export type HrTabId = 'hr-new-hire' | 'hr-history' | 'profile-change' | 'temp-leave' | 'offboard';
-export type ItTabId = 'it-queue' | 'no-mfa' | 'drive-access' | 'lifecycle-db' | 'it-history' | 'hr-form';
+export type ItTabId = 'it-queue' | 'no-mfa' | 'drive-access' | 'it-history' | 'hr-form';
 export type PortalTabId = HrTabId | ItTabId;
 
 export interface PortalUser {

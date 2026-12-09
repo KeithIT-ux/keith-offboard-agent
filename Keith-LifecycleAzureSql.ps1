@@ -533,7 +533,6 @@ BEGIN
     UPDATE [non_m365].[EmployeeState]
     SET [DisplayName]               = COALESCE(NULLIF(@DisplayName, ''), [DisplayName]),
         [LifecycleStatus]           = COALESCE(NULLIF(@LifecycleStatus, ''), [LifecycleStatus]),
-        [EmploymentType]            = COALESCE(NULLIF(@EmploymentType, ''), [EmploymentType]),
         [OrientationMode]           = COALESCE(NULLIF(@OrientationMode, ''), [OrientationMode]),
         [StartDate]                 = COALESCE(NULLIF(@StartDate, ''), [StartDate]),
         [PreviousStartDate]         = COALESCE(NULLIF(@PreviousStartDate, ''), [PreviousStartDate]),
@@ -572,7 +571,7 @@ END
 ELSE
 BEGIN
     INSERT INTO [non_m365].[EmployeeState] (
-        [EmployeeEmail],[DisplayName],[LifecycleStatus],[EmploymentType],[OrientationMode],
+        [EmployeeEmail],[DisplayName],[LifecycleStatus],[OrientationMode],
         [StartDate],[PreviousStartDate],[OfficeLocation],[RemoteWorkLocation],[IsFieldCrew],
         [PersonalEmail],[OfficeFob],[OfficeKeysJson],[OfficeKeysOtherText],[ProvideComputer],
         [ProvideComputerDetails],[PcAssigned],[ProvideRemoteWorkstation],[RemoteWorkstationDetails],
@@ -581,7 +580,7 @@ BEGIN
         [NoAdditionalDriveAccess],[RestrictedDrivesConfirmed],[ItDriveApprovalConfirmed],
         [DriveAccessApprovalNote],[OffboardBackupAction],[TransitionNotes],[HrNotes],[LastHandoffId],[UpdatedAtUtc]
     ) VALUES (
-        @EmployeeEmail, NULLIF(@DisplayName,''), ISNULL(NULLIF(@LifecycleStatus,''),'Active'), NULLIF(@EmploymentType,''), NULLIF(@OrientationMode,''),
+        @EmployeeEmail, NULLIF(@DisplayName,''), ISNULL(NULLIF(@LifecycleStatus,''),'Active'), NULLIF(@OrientationMode,''),
         NULLIF(@StartDate,''), NULLIF(@PreviousStartDate,''), NULLIF(@OfficeLocation,''), NULLIF(@RemoteWorkLocation,''), NULLIF(@IsFieldCrew,''),
         NULLIF(@PersonalEmail,''), NULLIF(@OfficeFob,''), NULLIF(@OfficeKeysJson,''), NULLIF(@OfficeKeysOtherText,''), NULLIF(@ProvideComputer,''),
         NULLIF(@ProvideComputerDetails,''), NULLIF(@PcAssigned,''), NULLIF(@ProvideRemoteWorkstation,''), NULLIF(@RemoteWorkstationDetails,''),
@@ -598,7 +597,6 @@ END
     Set-KeithSqlParam $c2 '@EmployeeEmail'             $email                               256
     Set-KeithSqlParam $c2 '@DisplayName'               $NonM365.DisplayName                 256
     Set-KeithSqlParam $c2 '@LifecycleStatus'           $NonM365.LifecycleStatus             32
-    Set-KeithSqlParam $c2 '@EmploymentType'            $NonM365.EmploymentType              64
     Set-KeithSqlParam $c2 '@OrientationMode'           $NonM365.OrientationMode             32
     Set-KeithSqlParam $c2 '@StartDate'                 $NonM365.StartDate                   32
     Set-KeithSqlParam $c2 '@PreviousStartDate'         $NonM365.PreviousStartDate           32
@@ -737,7 +735,6 @@ function Sync-KeithSubmissionRecordToAzureSql {
             @{ P='offboardForwardTo';       D='m365';     Cat='Offboarding';Lbl='Forward Incoming Email To' },
             @{ P='leaveAction';             D='m365';     Cat='TempLeave';  Lbl='Temporary Leave Action (Activate / Restore)' },
             @{ P='changeTypes';             D='m365';     Cat='Profile';    Lbl='Profile Change Categories Selected' },
-            @{ P='employmentType';          D='non_m365'; Cat='HR';         Lbl='Employment Type' },
             @{ P='orientationMode';         D='non_m365'; Cat='HR';         Lbl='Orientation Mode (In-Person / Virtual)' },
             @{ P='transitionNotes';         D='non_m365'; Cat='HR';         Lbl='Transition / Operational Notes' },
             @{ P='location';                D='non_m365'; Cat='Facilities'; Lbl='Office Facility Location' },
@@ -776,7 +773,6 @@ function Sync-KeithSubmissionRecordToAzureSql {
                 @{ P='m365Groups';                       D='m365';     Cat='Groups';     Lbl='HR Q: Microsoft 365 Groups' },
                 @{ P='m365GroupOtherText';               D='m365';     Cat='Groups';     Lbl='HR Q: M365 Groups (Other Text)' },
                 @{ P='distributionLists';                D='m365';     Cat='Groups';     Lbl='HR Q: Distribution Lists' },
-                @{ P='employmentType';                   D='non_m365'; Cat='HR';         Lbl='HR Q: Employment Type' },
                 @{ P='orientationMode';                  D='non_m365'; Cat='HR';         Lbl='HR Q: Orientation Mode' },
                 @{ P='transitionNotes';                  D='non_m365'; Cat='HR';         Lbl='HR Q: Transition Notes' },
                 @{ P='startDate';                        D='non_m365'; Cat='HR';         Lbl='HR Q: Start Date' },
@@ -1141,7 +1137,6 @@ VALUES (@H,@E,@Dt,@Ph,@Sim,@Im,@Mf,@Mo);
                     $nonState = @{
                         DisplayName               = $dispName
                         LifecycleStatus           = $lifeStat
-                        EmploymentType            = $null
                         OrientationMode           = if (-not $batchMode) { $(if (Get-KeithPropVal $Record 'orientationMode') { Get-KeithPropVal $Record 'orientationMode' } elseif ($hrData) { Get-KeithPropVal $hrData 'orientationMode' } else { $null }) } else { $null }
                         StartDate                 = if (-not $batchMode) { $(if (Get-KeithPropVal $Record 'startDate') { Get-KeithPropVal $Record 'startDate' } elseif ($hrData) { Get-KeithPropVal $hrData 'startDate' } else { $null }) } else { $null }
                         PreviousStartDate         = if (-not $batchMode) { Get-KeithPropVal $Record 'previousStartDate' } else { $null }

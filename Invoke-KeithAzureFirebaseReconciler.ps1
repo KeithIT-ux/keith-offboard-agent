@@ -138,7 +138,7 @@ SELECT
     n.[OfficeFob], n.[OfficeKeysJson], n.[OfficeKeysOtherText], n.[ProvideComputer], n.[ProvideComputerDetails],
     n.[ProvideRemoteWorkstation], n.[RemoteWorkstationDetails], n.[RemoteWorkLocation],
     n.[OtherEquipmentJson], n.[OtherEquipmentDetails], n.[IsFieldCrew], n.[InstallMobileApps],
-    n.[EmploymentType], n.[OrientationMode], n.[ApprovedDriveGroupsJson]
+    n.[OrientationMode], n.[ApprovedDriveGroupsJson]
 FROM [m365].[EmployeeState] m
 LEFT JOIN [non_m365].[EmployeeState] n ON n.[EmployeeEmail] = m.[EmployeeEmail]
 INNER JOIN ChangedEmails ce ON ce.[EmployeeEmail] = m.[EmployeeEmail];
@@ -184,7 +184,6 @@ INNER JOIN ChangedEmails ce ON ce.[EmployeeEmail] = m.[EmployeeEmail];
                 OtherEquipment           = $eqFlat
                 FieldCrew                = if ($rdr['IsFieldCrew'] -ne [DBNull]::Value) { [string]$rdr['IsFieldCrew'] } else { '' }
                 InstallMobileApps        = if ($rdr['InstallMobileApps'] -ne [DBNull]::Value) { [string]$rdr['InstallMobileApps'] } else { '' }
-                EmploymentType           = if ($rdr['EmploymentType'] -ne [DBNull]::Value) { [string]$rdr['EmploymentType'] } else { '' }
                 OrientationMode          = if ($rdr['OrientationMode'] -ne [DBNull]::Value) { [string]$rdr['OrientationMode'] } else { '' }
                 NetworkDrivesJson        = if ($rdr['ApprovedDriveGroupsJson'] -ne [DBNull]::Value -and [string]$rdr['ApprovedDriveGroupsJson']) { [string]$rdr['ApprovedDriveGroupsJson'] } else { '[]' }
                 LastHandoffId            = if ($rdr['LastHandoffId'] -ne [DBNull]::Value) { [string]$rdr['LastHandoffId'] } else { '' }
@@ -369,7 +368,6 @@ VALUES (@R,@T,@E,@C,@D,@O,@B,@A,@V);
                             otherEquipment           = $emp.OtherEquipment.Trim()
                             fieldCrew                = $emp.FieldCrew.Trim()
                             installMobileApps        = $emp.InstallMobileApps.Trim()
-                            employmentType           = $emp.EmploymentType.Trim()
                             orientationMode          = $emp.OrientationMode.Trim()
                         }
                         foreach ($nk in $nonM365FieldMap.Keys) {
@@ -430,7 +428,6 @@ VALUES (@R,@T,@E,@C,@D,@O,@B,@A,@V);
                             otherEquipment           = $emp.OtherEquipment.Trim()
                             fieldCrew                = $emp.FieldCrew.Trim()
                             installMobileApps        = $emp.InstallMobileApps.Trim()
-                            employmentType           = $emp.EmploymentType.Trim()
                             orientationMode          = $emp.OrientationMode.Trim()
                             advancementRolls         = ''
                             birthDate                = ''
